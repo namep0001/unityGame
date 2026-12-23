@@ -49,6 +49,16 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private string pickupTriggerParameter = "PickUp";
     [SerializeField] private string interactTriggerParameter = "Interact";
 
+    [Header("Dance Rules")]
+    [Tooltip("Automatically pick a random dance whenever synchronized music starts or resumes.")]
+    [SerializeField] private bool randomizeDanceOnMusicStart = true;
+
+    [Tooltip("Prevent walking and running while the music is playing. Movement returns during pauses.")]
+    [SerializeField] private bool freezeMovementWhileMusicPlays = true;
+
+    [Tooltip("Enable the 1, 2, and 3 keyboard overrides for manual dance selection.")]
+    [SerializeField] private bool allowManualDanceSelection = false;
+
     [Header("Head Look")]
     [SerializeField] private bool animateHeadLook = true;
     [SerializeField, Range(0f, 1f)] private float headLookWeight = 0.55f;
@@ -225,12 +235,15 @@ public class PlayerNetwork : NetworkBehaviour
         HandleMovement();
         HandleLook();
 
-        if (Input.GetKeyDown(KeyCode.Alpha1))
-            SelectDance(1);
-        else if (Input.GetKeyDown(KeyCode.Alpha2))
-            SelectDance(2);
-        else if (Input.GetKeyDown(KeyCode.Alpha3))
-            SelectDance(3);
+        if (allowManualDanceSelection)
+        {
+            if (Input.GetKeyDown(KeyCode.Alpha1))
+                SelectDance(1);
+            else if (Input.GetKeyDown(KeyCode.Alpha2))
+                SelectDance(2);
+            else if (Input.GetKeyDown(KeyCode.Alpha3))
+                SelectDance(3);
+        }
 
         if (Input.GetKeyDown(interactKey))
             TryInteract();
@@ -252,6 +265,11 @@ public class PlayerNetwork : NetworkBehaviour
             transform.forward * vertical;
 
         inputDirection = Vector3.ClampMagnitude(inputDirection, 1f);
+
+        // Music phase forces the player to dance in place.
+        // During a pause, normal movement is restored so the player can collect money.
+        if (freezeMovementWhileMusicPlays && musicIsPlaying && !lobbyState.Value)
+            inputDirection = Vector3.zero;
 
         float currentSpeed = Input.GetKey(KeyCode.LeftShift)
             ? SprintSpeed
@@ -406,7 +424,7 @@ public class PlayerNetwork : NetworkBehaviour
         musicIsPlaying = musicManager.IsMusicPlaying;
 
         // A player may spawn after the round music has already begun.
-        if (IsOwner && musicIsPlaying)
+        if (IsOwner && musicIsPlaying && randomizeDanceOnMusicStart)
             SelectRandomDanceForMusic();
 
         ApplyDanceActiveState();
@@ -419,7 +437,7 @@ public class PlayerNetwork : NetworkBehaviour
 
         // Each player chooses their own dance. The owner writes the existing
         // NetworkVariable, so every other client sees that same player's choice.
-        if (musicJustStarted && IsOwner)
+        if (musicJustStarted && IsOwner && randomizeDanceOnMusicStart)
             SelectRandomDanceForMusic();
 
         ApplyDanceActiveState();
