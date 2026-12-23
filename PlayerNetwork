@@ -1,0 +1,168 @@
+
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using Unity.Netcode;
+
+[RequireComponent(typeof(CharacterController))]
+public class PlayerNetwork : NetworkBehaviour
+{
+    private NetworkVariable<int> randomNumber = new NetworkVariable<int>(
+        1,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Owner
+    );
+
+    public float MinYaw = -360;
+    public float MaxYaw = 360;
+    public float MinPitch = -80;
+    public float MaxPitch = 80;
+    public float LookSensitivity = 1;
+
+    public float MoveSpeed = 10;
+    public float SprintSpeed = 30;
+
+    private float currMoveSpeed = 0;
+
+    protected CharacterController movementController;
+    protected Camera playerCamera;
+    protected AudioListener playerAudioListener;
+
+    protected bool isControlling;
+    protected float yaw;
+    protected float pitch;
+
+    protected Vector3 velocity;
+
+
+    public override void OnNetworkSpawn()
+    {
+        movementController = GetComponent<CharacterController>();
+
+        // Find this player's own camera and audio listener.
+        playerCamera = GetComponentInChildren<Camera>(true);
+        playerAudioListener = GetComponentInChildren<AudioListener>(true);
+
+        // Only the owning client controls this player.
+        isControlling = IsOwner;
+
+        if (playerCamera != null)
+            playerCamera.enabled = IsOwner;
+
+        if (playerAudioListener != null)
+            playerAudioListener.enabled = IsOwner;
+
+        // Subscribe to synchronized value changes.
+        randomNumber.OnValueChanged += OnRandomNumberChanged;
+
+        // Only the local player locks the cursor.
+        if (IsOwner)
+            ToggleControl();
+    }
+
+
+    private void OnRandomNumberChanged(int previousValue, int newValue)
+    {
+        Debug.Log(OwnerClientId + "; randomNumber: " + newValue);
+    }
+
+
+    protected virtual void Update()
+    {
+        if (!IsOwner || !isControlling)
+            return;
+
+        if (Input.GetKeyDown(KeyCode.T))
+        {
+            randomNumber.Value = Random.Range(0, 100);
+        }
+
+        if (Input.GetKeyDown(KeyCode.R))
+            transform.position = new Vector3(3, 0, 0);
+
+        Vector3 direction = Vector3.zero;
+
+        direction += transform.forward * Input.GetAxisRaw("Vertical");
+        direction += transform.right * Input.GetAxisRaw("Horizontal");
+
+        direction.Normalize();
+
+        if (movementController.isGrounded)
+        {
+            velocity = Vector3.zero;
+        }
+        else
+        {
+            velocity += -transform.up * (9.81f * 10) * Time.deltaTime;
+        }
+
+        if (Input.GetKey(KeyCode.LeftShift))
+            currMoveSpeed = SprintSpeed;
+        else
+            currMoveSpeed = MoveSpeed;
+
+        direction += velocity * Time.deltaTime;
+
+        movementController.Move(direction * Time.deltaTime * currMoveSpeed);
+
+        // Camera Look
+        yaw += Input.GetAxisRaw("Mouse X") * LookSensitivity;
+        pitch -= Input.GetAxisRaw("Mouse Y") * LookSensitivity;
+
+        yaw = ClampAngle(yaw, MinYaw, MaxYaw);
+        pitch = ClampAngle(pitch, MinPitch, MaxPitch);
+
+        transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+        if (playerCamera != null)
+            playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+    }
+
+
+    protected float ClampAngle(float angle)
+    {
+        return ClampAngle(angle, 0, 360);
+    }
+
+    protected float ClampAngle(float angle, float min, float max)
+    {
+        if (angle < -360)
+            angle += 360;
+
+        if (angle > 360)
+            angle -= 360;
+
+        return Mathf.Clamp(angle, min, max);
+    }
+
+
+    protected void ToggleControl()
+    {
+        if (playerCamera != null)
+            playerCamera.enabled = isControlling;
+
+        if (playerAudioListener != null)
+            playerAudioListener.enabled = isControlling;
+
+        if (!IsOwner)
+            return;
+
+        Cursor.lockState = isControlling
+            ? CursorLockMode.Locked
+            : CursorLockMode.None;
+
+        Cursor.visible = !isControlling;
+    }
+
+
+    public override void OnNetworkDespawn()
+    {
+        randomNumber.OnValueChanged -= OnRandomNumberChanged;
+
+        if (IsOwner)
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+    }
+}
