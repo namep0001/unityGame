@@ -41,10 +41,36 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private Animator playerAnimator;
     [SerializeField] private PlayerNameTag playerNameTag;
     [SerializeField] private string danceIndexParameter = "DanceIndex";
-    [SerializeField] private string movementSpeedParameter = "Speed";
+    [SerializeField] private string movementSpeedParameter = "MoveSpeed";
+    [SerializeField] private string danceActiveParameter = "DanceActive";
+    [SerializeField] private string lobbyParameter = "InLobby";
+    [SerializeField] private string punchTriggerParameter = "Punch";
+    [SerializeField] private string pickupTriggerParameter = "PickUp";
+    [SerializeField] private string interactTriggerParameter = "Interact";
+
+    [Header("Head Look")]
+    [SerializeField] private bool animateHeadLook = true;
+    [SerializeField, Range(0f, 1f)] private float headLookWeight = 0.55f;
+    [SerializeField, Range(0f, 70f)] private float maxHeadLookAngle = 35f;
+    [SerializeField, Min(0.01f)] private float headLookSyncInterval = 0.05f;
+    [SerializeField] private float headPitchMultiplier = 1f;
 
     private readonly NetworkVariable<int> danceSelection = new NetworkVariable<int>(
         0,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Owner
+    );
+
+    // The Host controls lobby/match state; every client applies the same Animator bool.
+    private readonly NetworkVariable<bool> lobbyState = new NetworkVariable<bool>(
+        false,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server
+    );
+
+    // The owning player publishes camera pitch so remote clients can animate the head.
+    private readonly NetworkVariable<float> synchronizedLookPitch = new NetworkVariable<float>(
+        0f,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Owner
     );
@@ -63,6 +89,16 @@ public class PlayerNetwork : NetworkBehaviour
     private bool isControlling;
     private bool hasDanceParameter;
     private bool hasMovementSpeedParameter;
+    private bool hasDanceActiveParameter;
+    private bool hasLobbyParameter;
+    private bool hasPunchTriggerParameter;
+    private bool hasPickupTriggerParameter;
+    private bool hasInteractTriggerParameter;
+
+    private Transform headBone;
+    private float remoteLookPitch;
+    private float lastSentLookPitch;
+    private float nextLookPitchSyncTime;
 
     private float yaw;
     private float pitch;
@@ -75,9 +111,17 @@ public class PlayerNetwork : NetworkBehaviour
 
     private int danceIndexHash;
     private int movementSpeedHash;
+    private int danceActiveHash;
+    private int lobbyHash;
+    private int punchTriggerHash;
+    private int pickupTriggerHash;
+    private int interactTriggerHash;
+
+    private const byte PunchAnimationAction = 3;
 
     public float MouseSensitivity => LookSensitivity;
     public string PlayerDisplayName => networkPlayerName.Value.ToString();
+    public bool IsInLobby => lobbyState.Value;
 
     public override void OnNetworkSpawn()
     {
@@ -120,30 +164,30 @@ public class PlayerNetwork : NetworkBehaviour
         if (playerAnimator != null)
         {
             playerAnimator.applyRootMotion = false;
-            danceIndexHash = Animator.StringToHash(danceIndexParameter);
-            movementSpeedHash = Animator.StringToHash(movementSpeedParameter);
-
-            hasDanceParameter = HasAnimatorParameter(
-                danceIndexHash,
-                AnimatorControllerParameterType.Int
-            );
-
-            hasMovementSpeedParameter = HasAnimatorParameter(
-                movementSpeedHash,
-                AnimatorControllerParameterType.Float
-            );
+            CacheAnimatorParameters();
+            CacheHeadBone();
         }
 
         danceSelection.OnValueChanged += OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged += OnPlayerNameChanged;
+        lobbyState.OnValueChanged += OnLobbyStateChanged;
 
         ApplyDanceSelection(danceSelection.Value);
+        ApplyLobbyState(lobbyState.Value);
         ApplyPlayerName(networkPlayerName.Value.ToString());
 
         if (playerNameTag != null)
             playerNameTag.SetVisible(!IsOwner);
 
         previousPosition = transform.position;
+        remoteLookPitch = synchronizedLookPitch.Value;
+
+        if (IsOwner)
+        {
+            synchronizedLookPitch.Value = pitch;
+            remoteLookPitch = pitch;
+            lastSentLookPitch = pitch;
+        }
 
         if (IsOwner)
         {
@@ -232,6 +276,8 @@ public class PlayerNetwork : NetworkBehaviour
 
         if (playerCamera != null)
             playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+
+        PublishLookPitch();
     }
 
     public void SetMouseSensitivity(float value)
@@ -273,6 +319,32 @@ public class PlayerNetwork : NetworkBehaviour
             danceSelection.Value = 0;
     }
 
+    /// <summary>
+    /// Call this on the Host/Server when the player enters or leaves the lobby.
+    /// The value is replicated so every client applies the same sitting state.
+    /// </summary>
+    public void SetInLobby(bool value)
+    {
+        if (!IsServer)
+        {
+            Debug.LogWarning("[PlayerNetwork] SetInLobby must be called by the Host/Server.", this);
+            return;
+        }
+
+        lobbyState.Value = value;
+    }
+
+    private void OnLobbyStateChanged(bool previousValue, bool newValue)
+    {
+        ApplyLobbyState(newValue);
+    }
+
+    private void ApplyLobbyState(bool value)
+    {
+        if (playerAnimator != null && hasLobbyParameter)
+            playerAnimator.SetBool(lobbyHash, value);
+    }
+
     private void OnDanceSelectionChanged(int previousValue, int newValue)
     {
         ApplyDanceSelection(newValue);
@@ -280,8 +352,14 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void ApplyDanceSelection(int danceIndex)
     {
-        if (playerAnimator != null && hasDanceParameter)
+        if (playerAnimator == null)
+            return;
+
+        if (hasDanceParameter)
             playerAnimator.SetInteger(danceIndexHash, danceIndex);
+
+        if (hasDanceActiveParameter)
+            playerAnimator.SetBool(danceActiveHash, danceIndex > 0);
     }
 
     private void OnPlayerNameChanged(
@@ -304,10 +382,179 @@ public class PlayerNetwork : NetworkBehaviour
 
         float speed = displacement.magnitude / Mathf.Max(Time.deltaTime, 0.0001f);
 
+        // Blend Tree thresholds are 0 (Idle), 0.5 (Walk), and 1 (Run).
+        // Normalize world speed so movement at MoveSpeed blends to walking,
+        // while SprintSpeed reaches the run threshold.
+        float maximumSpeed = Mathf.Max(0.1f, Mathf.Max(MoveSpeed, SprintSpeed));
+        float normalizedSpeed = Mathf.Clamp01(speed / maximumSpeed);
+
         if (playerAnimator != null && hasMovementSpeedParameter)
-            playerAnimator.SetFloat(movementSpeedHash, speed, 0.1f, Time.deltaTime);
+            playerAnimator.SetFloat(movementSpeedHash, normalizedSpeed, 0.1f, Time.deltaTime);
 
         previousPosition = transform.position;
+    }
+
+    private void CacheAnimatorParameters()
+    {
+        hasDanceParameter = TryGetAnimatorParameter(
+            danceIndexParameter,
+            AnimatorControllerParameterType.Int,
+            out danceIndexHash
+        );
+
+        // Supports both the older "Speed" parameter and the newer "MoveSpeed" setup.
+        hasMovementSpeedParameter =
+            TryGetAnimatorParameter(
+                movementSpeedParameter,
+                AnimatorControllerParameterType.Float,
+                out movementSpeedHash
+            ) ||
+            TryGetAnimatorParameter(
+                "MoveSpeed",
+                AnimatorControllerParameterType.Float,
+                out movementSpeedHash
+            ) ||
+            TryGetAnimatorParameter(
+                "Speed",
+                AnimatorControllerParameterType.Float,
+                out movementSpeedHash
+            );
+
+        hasDanceActiveParameter = TryGetAnimatorParameter(
+            danceActiveParameter,
+            AnimatorControllerParameterType.Bool,
+            out danceActiveHash
+        );
+
+        hasLobbyParameter = TryGetAnimatorParameter(
+            lobbyParameter,
+            AnimatorControllerParameterType.Bool,
+            out lobbyHash
+        );
+
+        hasPunchTriggerParameter = TryGetAnimatorParameter(
+            punchTriggerParameter,
+            AnimatorControllerParameterType.Trigger,
+            out punchTriggerHash
+        );
+
+        hasPickupTriggerParameter = TryGetAnimatorParameter(
+            pickupTriggerParameter,
+            AnimatorControllerParameterType.Trigger,
+            out pickupTriggerHash
+        );
+
+        hasInteractTriggerParameter = TryGetAnimatorParameter(
+            interactTriggerParameter,
+            AnimatorControllerParameterType.Trigger,
+            out interactTriggerHash
+        );
+    }
+
+    private bool TryGetAnimatorParameter(
+        string parameterName,
+        AnimatorControllerParameterType parameterType,
+        out int parameterHash)
+    {
+        parameterHash = 0;
+
+        if (playerAnimator == null || string.IsNullOrWhiteSpace(parameterName))
+            return false;
+
+        int candidateHash = Animator.StringToHash(parameterName);
+
+        if (!HasAnimatorParameter(candidateHash, parameterType))
+            return false;
+
+        parameterHash = candidateHash;
+        return true;
+    }
+
+    private void CacheHeadBone()
+    {
+        if (!animateHeadLook || playerAnimator == null)
+            return;
+
+        if (playerAnimator.avatar != null &&
+            playerAnimator.avatar.isValid &&
+            playerAnimator.avatar.isHuman)
+        {
+            headBone = playerAnimator.GetBoneTransform(HumanBodyBones.Head);
+        }
+
+        // Generic-rig fallback: look for a transform named "Head" or "head".
+        if (headBone == null)
+            headBone = FindChildByName(playerAnimator.transform, "Head");
+
+        if (headBone == null)
+        {
+            Debug.LogWarning(
+                "[PlayerNetwork] Head look is enabled, but no Humanoid Head bone or child named 'Head' was found.",
+                this
+            );
+        }
+    }
+
+    private Transform FindChildByName(Transform parent, string targetName)
+    {
+        for (int i = 0; i < parent.childCount; i++)
+        {
+            Transform child = parent.GetChild(i);
+
+            if (string.Equals(child.name, targetName, StringComparison.OrdinalIgnoreCase))
+                return child;
+
+            Transform result = FindChildByName(child, targetName);
+            if (result != null)
+                return result;
+        }
+
+        return null;
+    }
+
+    private void PublishLookPitch()
+    {
+        if (!IsOwner || !IsSpawned)
+            return;
+
+        if (Time.unscaledTime < nextLookPitchSyncTime)
+            return;
+
+        if (Mathf.Abs(Mathf.DeltaAngle(lastSentLookPitch, pitch)) < 0.25f)
+            return;
+
+        synchronizedLookPitch.Value = pitch;
+        lastSentLookPitch = pitch;
+        nextLookPitchSyncTime = Time.unscaledTime + headLookSyncInterval;
+    }
+
+    private void LateUpdate()
+    {
+        if (!animateHeadLook || playerAnimator == null || headBone == null)
+            return;
+
+        if (IsOwner)
+        {
+            remoteLookPitch = pitch;
+        }
+        else
+        {
+            remoteLookPitch = Mathf.LerpAngle(
+                remoteLookPitch,
+                synchronizedLookPitch.Value,
+                1f - Mathf.Exp(-18f * Time.deltaTime)
+            );
+        }
+
+        float headPitch = Mathf.Clamp(
+            remoteLookPitch * headLookWeight * headPitchMultiplier,
+            -maxHeadLookAngle,
+            maxHeadLookAngle
+        );
+
+        // Animator evaluates its pose before LateUpdate, so this adds camera pitch
+        // on top of the current animated head pose without changing the body.
+        headBone.localRotation *= Quaternion.Euler(headPitch, 0f, 0f);
     }
 
     private bool HasAnimatorParameter(
@@ -412,6 +659,49 @@ public class PlayerNetwork : NetworkBehaviour
             return;
 
         interactable.InteractServer(this);
+
+        byte interactionAction = (byte)interactable.AnimationOnInteract;
+        if (interactionAction != (byte)NetworkInteractableAnimation.None)
+            PlayActionAnimationClientRpc(interactionAction);
+    }
+
+    [ClientRpc]
+    private void PlayActionAnimationClientRpc(byte action)
+    {
+        if (playerAnimator == null)
+            return;
+
+        int triggerHash = 0;
+
+        if (action == (byte)NetworkInteractableAnimation.Interact &&
+            hasInteractTriggerParameter)
+        {
+            triggerHash = interactTriggerHash;
+        }
+        else if (action == (byte)NetworkInteractableAnimation.PickUp &&
+                 hasPickupTriggerParameter)
+        {
+            triggerHash = pickupTriggerHash;
+        }
+        else if (action == PunchAnimationAction && hasPunchTriggerParameter)
+        {
+            triggerHash = punchTriggerHash;
+        }
+
+        if (triggerHash == 0)
+            return;
+
+        // Clear other action triggers so a previous request cannot fire later.
+        if (hasPunchTriggerParameter)
+            playerAnimator.ResetTrigger(punchTriggerHash);
+
+        if (hasPickupTriggerParameter)
+            playerAnimator.ResetTrigger(pickupTriggerHash);
+
+        if (hasInteractTriggerParameter)
+            playerAnimator.ResetTrigger(interactTriggerHash);
+
+        playerAnimator.SetTrigger(triggerHash);
     }
 
     private void RequestPush()
@@ -438,6 +728,8 @@ public class PlayerNetwork : NetworkBehaviour
             return;
 
         nextServerPushTime = Time.time + PushCooldown;
+
+        PlayActionAnimationClientRpc(PunchAnimationAction);
 
         Vector3 pushDirection = target.transform.position - transform.position;
         pushDirection.y = 0f;
@@ -538,6 +830,7 @@ public class PlayerNetwork : NetworkBehaviour
     {
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged -= OnPlayerNameChanged;
+        lobbyState.OnValueChanged -= OnLobbyStateChanged;
 
         if (IsOwner)
         {
