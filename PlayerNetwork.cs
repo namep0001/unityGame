@@ -40,6 +40,7 @@ public class PlayerNetwork : NetworkBehaviour
     [Header("Visuals")]
     [SerializeField] private Animator playerAnimator;
     [SerializeField] private PlayerNameTag playerNameTag;
+    [SerializeField] private MusicManager musicManager;
     [SerializeField] private string danceIndexParameter = "DanceIndex";
     [SerializeField] private string movementSpeedParameter = "MoveSpeed";
     [SerializeField] private string danceActiveParameter = "DanceActive";
@@ -56,7 +57,7 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private float headPitchMultiplier = 1f;
 
     private readonly NetworkVariable<int> danceSelection = new NetworkVariable<int>(
-        0,
+        1,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Owner
     );
@@ -99,6 +100,8 @@ public class PlayerNetwork : NetworkBehaviour
     private float remoteLookPitch;
     private float lastSentLookPitch;
     private float nextLookPitchSyncTime;
+    private float nextMusicManagerSearchTime;
+    private bool isSubscribedToMusic;
 
     private float yaw;
     private float pitch;
@@ -168,6 +171,8 @@ public class PlayerNetwork : NetworkBehaviour
             CacheHeadBone();
         }
 
+        BindMusicManager();
+
         danceSelection.OnValueChanged += OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged += OnPlayerNameChanged;
         lobbyState.OnValueChanged += OnLobbyStateChanged;
@@ -201,6 +206,13 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void Update()
     {
+        if (IsSpawned && musicManager == null &&
+            Time.unscaledTime >= nextMusicManagerSearchTime)
+        {
+            nextMusicManagerSearchTime = Time.unscaledTime + 1f;
+            BindMusicManager();
+        }
+
         if (IsOwner && isControlling)
             HandleOwnerInput();
 
@@ -358,8 +370,39 @@ public class PlayerNetwork : NetworkBehaviour
         if (hasDanceParameter)
             playerAnimator.SetInteger(danceIndexHash, danceIndex);
 
-        if (hasDanceActiveParameter)
-            playerAnimator.SetBool(danceActiveHash, danceIndex > 0);
+        ApplyDanceActiveState();
+    }
+
+    private void ApplyDanceActiveState()
+    {
+        if (playerAnimator != null && hasDanceActiveParameter)
+        {
+            bool musicAllowsDancing = musicManager == null || musicIsPlaying;
+            playerAnimator.SetBool(
+                danceActiveHash,
+                danceSelection.Value > 0 && musicAllowsDancing
+            );
+        }
+    }
+
+    private void BindMusicManager()
+    {
+        if (musicManager == null)
+            musicManager = FindObjectOfType<MusicManager>();
+
+        if (musicManager == null || isSubscribedToMusic)
+            return;
+
+        musicManager.PlaybackChanged += OnMusicPlaybackChanged;
+        isSubscribedToMusic = true;
+        musicIsPlaying = musicManager.IsMusicPlaying;
+        ApplyDanceActiveState();
+    }
+
+    private void OnMusicPlaybackChanged(bool isPlaying)
+    {
+        musicIsPlaying = isPlaying;
+        ApplyDanceActiveState();
     }
 
     private void OnPlayerNameChanged(
@@ -831,6 +874,11 @@ public class PlayerNetwork : NetworkBehaviour
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged -= OnPlayerNameChanged;
         lobbyState.OnValueChanged -= OnLobbyStateChanged;
+
+        if (musicManager != null && isSubscribedToMusic)
+            musicManager.PlaybackChanged -= OnMusicPlaybackChanged;
+
+        isSubscribedToMusic = false;
 
         if (IsOwner)
         {
