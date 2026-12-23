@@ -4,6 +4,7 @@ using Unity.Netcode;
 using UnityEngine;
 
 [RequireComponent(typeof(CharacterController))]
+[RequireComponent(typeof(NetworkObject))]
 public class PlayerNetwork : NetworkBehaviour
 {
     public static event Action<PlayerNetwork> LocalPlayerSpawned;
@@ -88,6 +89,18 @@ public class PlayerNetwork : NetworkBehaviour
 
         if (playerNameTag == null)
             playerNameTag = GetComponentInChildren<PlayerNameTag>(true);
+
+        // Start from the prefab's placed rotation instead of snapping to zero yaw.
+        yaw = transform.eulerAngles.y;
+
+        if (playerCamera != null)
+        {
+            pitch = playerCamera.transform.localEulerAngles.x;
+            if (pitch > 180f)
+                pitch -= 360f;
+
+            pitch = ClampAngle(pitch, MinPitch, MaxPitch);
+        }
 
         isControlling = IsOwner;
 
@@ -357,8 +370,27 @@ public class PlayerNetwork : NetworkBehaviour
         Vector3 eyePosition = transform.position + Vector3.up;
         Vector3 targetOffset = targetObject.transform.position - eyePosition;
 
-        if (targetOffset.sqrMagnitude > InteractionDistance * InteractionDistance)
+        float targetDistance = targetOffset.magnitude;
+        if (targetDistance > InteractionDistance)
             return;
+
+        // If another collider blocks the line between the player and target,
+        // reject the request. The client raycast is repeated here on the host.
+        if (targetDistance > 0.001f &&
+            Physics.Raycast(
+                eyePosition,
+                targetOffset.normalized,
+                out RaycastHit serverHit,
+                targetDistance + 0.15f,
+                interactableLayers,
+                QueryTriggerInteraction.Collide))
+        {
+            NetworkInteractable visibleInteractable =
+                serverHit.collider.GetComponentInParent<NetworkInteractable>();
+
+            if (visibleInteractable != interactable)
+                return;
+        }
 
         Vector3 flatDirection = targetObject.transform.position - transform.position;
         flatDirection.y = 0f;
