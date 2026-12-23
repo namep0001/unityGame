@@ -1,3 +1,4 @@
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -5,6 +6,7 @@ using UnityEngine.UI;
 public class PlayerNameTag : MonoBehaviour
 {
     [Header("Text")]
+    [SerializeField] private TMP_Text tmpLabel;
     [SerializeField] private Text nameLabel;
     [SerializeField] private TextMesh worldText;
 
@@ -13,7 +15,6 @@ public class PlayerNameTag : MonoBehaviour
     [SerializeField] private bool flipFacing = true;
 
     private Camera targetCamera;
-    private Renderer worldTextRenderer;
     private bool warnedAboutMissingText;
 
     private void Awake()
@@ -23,19 +24,24 @@ public class PlayerNameTag : MonoBehaviour
 
     private void FindTextComponents()
     {
+        // TMP_Text supports both TextMeshPro (3D) and TextMeshProUGUI (Canvas).
+        if (tmpLabel == null)
+            tmpLabel = GetComponentInChildren<TMP_Text>(true);
+
+        // Keep support for the older Unity UI Text and 3D TextMesh components.
         if (nameLabel == null)
             nameLabel = GetComponentInChildren<Text>(true);
 
         if (worldText == null)
             worldText = GetComponentInChildren<TextMesh>(true);
-
-        if (worldText != null && worldTextRenderer == null)
-            worldTextRenderer = worldText.GetComponent<Renderer>();
     }
 
     public void SetPlayerName(string playerName)
     {
         FindTextComponents();
+
+        if (tmpLabel != null)
+            tmpLabel.text = playerName;
 
         if (nameLabel != null)
             nameLabel.text = playerName;
@@ -43,12 +49,13 @@ public class PlayerNameTag : MonoBehaviour
         if (worldText != null)
             worldText.text = playerName;
 
-        if (nameLabel == null && worldText == null && !warnedAboutMissingText)
+        if (tmpLabel == null && nameLabel == null && worldText == null &&
+            !warnedAboutMissingText)
         {
             warnedAboutMissingText = true;
             Debug.LogWarning(
-                "[PlayerNameTag] No Unity UI Text or 3D TextMesh was found. " +
-                "Add a Text component as a child or assign it in the Inspector.",
+                "[PlayerNameTag] No TextMeshPro, UI Text, or 3D TextMesh was found. " +
+                "Add a text component as a child or assign it in the Inspector.",
                 this
             );
         }
@@ -58,17 +65,20 @@ public class PlayerNameTag : MonoBehaviour
     {
         FindTextComponents();
 
+        if (tmpLabel != null)
+            tmpLabel.enabled = visible;
+
         if (nameLabel != null)
             nameLabel.enabled = visible;
 
-        if (worldTextRenderer != null)
-            worldTextRenderer.enabled = visible;
+        if (worldText != null)
+            worldText.GetComponent<Renderer>().enabled = visible;
     }
 
     private void LateUpdate()
     {
-        // This is the local camera on this machine. Each client therefore
-        // turns every remote player's label toward its own viewpoint.
+        // Each client uses its own local camera, so every remote name tag
+        // faces the viewer on that particular computer.
         targetCamera = PlayerNetwork.LocalPlayerCamera;
 
         // Fallback for testing before the local network player has spawned.
