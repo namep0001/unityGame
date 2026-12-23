@@ -57,7 +57,7 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private float headPitchMultiplier = 1f;
 
     private readonly NetworkVariable<int> danceSelection = new NetworkVariable<int>(
-        1,
+        0,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Owner
     );
@@ -102,6 +102,7 @@ public class PlayerNetwork : NetworkBehaviour
     private float nextLookPitchSyncTime;
     private float nextMusicManagerSearchTime;
     private bool isSubscribedToMusic;
+    private bool musicIsPlaying;
 
     private float yaw;
     private float pitch;
@@ -355,6 +356,8 @@ public class PlayerNetwork : NetworkBehaviour
     {
         if (playerAnimator != null && hasLobbyParameter)
             playerAnimator.SetBool(lobbyHash, value);
+
+        ApplyDanceActiveState();
     }
 
     private void OnDanceSelectionChanged(int previousValue, int newValue)
@@ -377,7 +380,11 @@ public class PlayerNetwork : NetworkBehaviour
     {
         if (playerAnimator != null && hasDanceActiveParameter)
         {
-            bool musicAllowsDancing = musicManager == null || musicIsPlaying;
+            bool musicAllowsDancing =
+                musicManager != null &&
+                musicIsPlaying &&
+                !lobbyState.Value;
+
             playerAnimator.SetBool(
                 danceActiveHash,
                 danceSelection.Value > 0 && musicAllowsDancing
@@ -395,14 +402,46 @@ public class PlayerNetwork : NetworkBehaviour
 
         musicManager.PlaybackChanged += OnMusicPlaybackChanged;
         isSubscribedToMusic = true;
+
         musicIsPlaying = musicManager.IsMusicPlaying;
+
+        // A player may spawn after the round music has already begun.
+        if (IsOwner && musicIsPlaying)
+            SelectRandomDanceForMusic();
+
         ApplyDanceActiveState();
     }
 
     private void OnMusicPlaybackChanged(bool isPlaying)
     {
+        bool musicJustStarted = isPlaying && !musicIsPlaying;
         musicIsPlaying = isPlaying;
+
+        // Each player chooses their own dance. The owner writes the existing
+        // NetworkVariable, so every other client sees that same player's choice.
+        if (musicJustStarted && IsOwner)
+            SelectRandomDanceForMusic();
+
         ApplyDanceActiveState();
+    }
+
+    private void SelectRandomDanceForMusic()
+    {
+        if (!IsOwner)
+            return;
+
+        int randomDance = UnityEngine.Random.Range(1, 4); // 1, 2, or 3
+
+        danceSelection.Value = randomDance;
+
+        // Apply locally immediately; the NetworkVariable replicates the same
+        // selection to the other clients.
+        ApplyDanceSelection(randomDance);
+
+        Debug.Log(
+            $"[PlayerNetwork] {PlayerDisplayName} randomly selected Dance {randomDance}.",
+            this
+        );
     }
 
     private void OnPlayerNameChanged(
