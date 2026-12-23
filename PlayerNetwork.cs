@@ -7,8 +7,6 @@ using UnityEngine;
 [RequireComponent(typeof(NetworkObject))]
 public class PlayerNetwork : NetworkBehaviour
 {
-    public static Camera LocalPlayerCamera { get; private set; }
-
     public static event Action<PlayerNetwork> LocalPlayerSpawned;
     public static event Action<PlayerNetwork> LocalPlayerDespawned;
 
@@ -107,12 +105,7 @@ public class PlayerNetwork : NetworkBehaviour
         isControlling = IsOwner;
 
         if (playerCamera != null)
-        {
             playerCamera.enabled = IsOwner;
-
-            if (IsOwner)
-                LocalPlayerCamera = playerCamera;
-        }
 
         if (playerAudioListener != null)
             playerAudioListener.enabled = IsOwner;
@@ -141,7 +134,7 @@ public class PlayerNetwork : NetworkBehaviour
         ApplyPlayerName(networkPlayerName.Value.ToString());
 
         if (playerNameTag != null)
-            playerNameTag.SetVisible(!IsOwner);
+            playerNameTag.gameObject.SetActive(!IsOwner);
 
         previousPosition = transform.position;
 
@@ -541,9 +534,6 @@ public class PlayerNetwork : NetworkBehaviour
 
         if (IsOwner)
         {
-            if (LocalPlayerCamera == playerCamera)
-                LocalPlayerCamera = null;
-
             LocalPlayerDespawned?.Invoke(this);
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
