@@ -59,9 +59,15 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField, Min(0.01f)] private float cameraFollowSmoothTime = 0.12f;
     [Tooltip("Maximum camera translation inherited from the animated head bone, in metres.")]
     [SerializeField, Min(0f)] private float maxHeadCameraOffset = 0.2f;
+    [Header("Look Smoothing")]
+    [Tooltip("Small interpolation time shared by mouse and controller look. Lower values feel more immediate.")]
+    [SerializeField, Range(0.01f, 0.15f)] private float lookSmoothTime = 0.045f;
+    [Tooltip("Scales raw Input System mouse pixels to match the old Input Manager mouse-axis feel.")]
+    [SerializeField, Range(0.01f, 0.5f)] private float inputSystemMouseScale = 0.1f;
+
     [Header("Controller Look")]
     [Tooltip("Right-stick camera rotation rate in degrees per second.")]
-    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 360f;
+    [SerializeField, Range(30f, 300f)] private float rightStickLookRate = 150f;
     [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.08f;
 
     [Header("Directional Locomotion")]
@@ -180,6 +186,10 @@ public class PlayerNetwork : NetworkBehaviour
 
     private float yaw;
     private float pitch;
+    private float targetYaw;
+    private float targetPitch;
+    private float yawSmoothVelocity;
+    private float pitchSmoothVelocity;
     private float verticalVelocity;
     private float nextLocalPushRequestTime;
     private float nextServerPushTime;
@@ -215,6 +225,10 @@ public class PlayerNetwork : NetworkBehaviour
 
         yaw = transform.eulerAngles.y;
         pitch = 0f;
+        targetYaw = yaw;
+        targetPitch = pitch;
+        yawSmoothVelocity = 0f;
+        pitchSmoothVelocity = 0f;
         isControlling = IsOwner;
 
 #if ENABLE_INPUT_SYSTEM
@@ -391,7 +405,11 @@ public class PlayerNetwork : NetworkBehaviour
 
         Mouse mouse = Mouse.current;
         if (mouse != null)
-            input.mouseLook = mouse.delta.ReadValue();
+        {
+            // Input System reports raw mouse pixels. Scale them to approximate
+            // the gentler default scaling previously provided by Input Manager.
+            input.mouseLook = mouse.delta.ReadValue() * inputSystemMouseScale;
+        }
 
         // Poll every connected Gamepad. Some PlayStation/Steam controller
         // layouts do not reliably become Gamepad.current when only the right
@@ -765,17 +783,32 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void HandleLook(Vector2 mouseDelta, Vector2 gamepadLook)
     {
-        gamepadLookSensitivity = Mathf.Max(1f, gamepadLookSensitivity);
+        rightStickLookRate = Mathf.Clamp(rightStickLookRate, 30f, 300f);
 
-        yaw += mouseDelta.x * LookSensitivity;
-        pitch -= mouseDelta.y * LookSensitivity;
+        // Mouse input is a per-frame delta; controller input is an angular rate.
+        // Both update the same target angles so they share one smooth response.
+        targetYaw += mouseDelta.x * LookSensitivity;
+        targetPitch -= mouseDelta.y * LookSensitivity;
 
-        // Right stick is an angular rate, so unlike mouse delta it is scaled by frame time.
-        yaw += gamepadLook.x * gamepadLookSensitivity * Time.deltaTime;
-        pitch -= gamepadLook.y * gamepadLookSensitivity * Time.deltaTime;
+        targetYaw += gamepadLook.x * rightStickLookRate * Time.deltaTime;
+        targetPitch -= gamepadLook.y * rightStickLookRate * Time.deltaTime;
 
-        yaw = ClampAngle(yaw, MinYaw, MaxYaw);
-        pitch = ClampAngle(pitch, MinPitch, MaxPitch);
+        targetYaw = ClampAngle(targetYaw, MinYaw, MaxYaw);
+        targetPitch = ClampAngle(targetPitch, MinPitch, MaxPitch);
+
+        float smoothing = Mathf.Max(0.01f, lookSmoothTime);
+        yaw = Mathf.SmoothDampAngle(
+            yaw,
+            targetYaw,
+            ref yawSmoothVelocity,
+            smoothing
+        );
+        pitch = Mathf.SmoothDampAngle(
+            pitch,
+            targetPitch,
+            ref pitchSmoothVelocity,
+            smoothing
+        );
 
         transform.rotation = Quaternion.Euler(0f, yaw, 0f);
 
