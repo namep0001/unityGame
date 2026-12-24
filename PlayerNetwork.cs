@@ -2,6 +2,8 @@ using System;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
@@ -56,7 +58,15 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField, Min(0.01f)] private float cameraFollowSmoothTime = 0.12f;
     [Tooltip("Maximum camera translation inherited from the animated head bone, in metres.")]
     [SerializeField, Min(0f)] private float maxHeadCameraOffset = 0.2f;
-    [SerializeField, Min(1f)] private float GamepadLookSensitivity = 180f;
+    [Header("Controller Look")]
+    [Tooltip("Right-stick camera rotation rate in degrees per second.")]
+    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 240f;
+    [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.14f;
+
+    [Header("Backward Walking")]
+    [Tooltip("Optional override. When empty, the script searches the Animator Controller for a clip containing 'walk' in its name.")]
+    [SerializeField] private AnimationClip backwardWalkClip;
+    [SerializeField, Min(0.1f)] private float reverseWalkBlendSpeed = 8f;
 
     private readonly NetworkVariable<int> danceSelection = new NetworkVariable<int>(
         0,
@@ -76,6 +86,13 @@ public class PlayerNetwork : NetworkBehaviour
     private readonly NetworkVariable<float> replicatedMovementParameter =
         new NetworkVariable<float>(
             0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner
+        );
+
+    private readonly NetworkVariable<bool> replicatedBackwardMovement =
+        new NetworkVariable<bool>(
+            false,
             NetworkVariableReadPermission.Everyone,
             NetworkVariableWritePermission.Owner
         );
@@ -108,6 +125,15 @@ public class PlayerNetwork : NetworkBehaviour
     private float localPlanarSpeed;
     private float remoteMovementParameter;
     private float remoteMovementParameterVelocity;
+    private bool localMovingBackward;
+    private bool wasMovingBackward;
+    private float reverseWalkTime;
+    private float reverseWalkLayerWeight;
+    private PlayableGraph animationGraph;
+    private AnimatorControllerPlayable animatorControllerPlayable;
+    private AnimationLayerMixerPlayable animationLayerMixer;
+    private AnimationClipPlayable reverseWalkPlayable;
+    private bool hasReverseWalkPlayable;
 
     [Header("Remote Animation")]
     [SerializeField, Min(0.01f)] private float remoteAnimationSmoothTime = 0.12f;
@@ -151,12 +177,21 @@ public class PlayerNetwork : NetworkBehaviour
         pitch = 0f;
         isControlling = IsOwner;
 
+#if !ENABLE_INPUT_SYSTEM
+        Debug.LogWarning(
+            "[PlayerNetwork] Unity Input System is not enabled in this build. " +
+            "Analog gamepad sticks require the Input System package and ENABLE_INPUT_SYSTEM.",
+            this
+        );
+#endif
+
         if (playerAnimator != null)
         {
             playerAnimator.enabled = true;
             playerAnimator.applyRootMotion = false;
             playerAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             CacheAnimatorParameters();
+            InitializeReverseWalkPlayable();
             CacheHeadBone();
         }
         else
@@ -214,6 +249,7 @@ public class PlayerNetwork : NetworkBehaviour
             HandleOwnerInput();
 
         UpdateMovementAnimation();
+        UpdateReverseWalkAnimation();
     }
 
     private struct PlayerInputFrame
@@ -261,13 +297,19 @@ public class PlayerNetwork : NetworkBehaviour
             input.mouseLook = mouse.delta.ReadValue();
 
         Gamepad gamepad = Gamepad.current;
-        if (gamepad != null)
+        if (gamepad == null && Gamepad.all.Count > 0)
+            gamepad = Gamepad.all[0];
+
+        if (gamepad != null && gamepad.added && gamepad.enabled)
         {
-            Vector2 leftStick = gamepad.leftStick.ReadValue();
+            Vector2 leftStick = ApplyStickDeadzone(gamepad.leftStick.ReadValue(), 0.12f);
             if (leftStick.sqrMagnitude > input.move.sqrMagnitude)
                 input.move = leftStick;
 
-            input.gamepadLook = gamepad.rightStick.ReadValue();
+            input.gamepadLook = ApplyStickDeadzone(
+                gamepad.rightStick.ReadValue(),
+                gamepadLookDeadzone
+            );
             input.sprint |= gamepad.leftShoulder.isPressed || gamepad.leftStickButton.isPressed;
 
             // Xbox: A/B/X/Y. PlayStation: Cross/Circle/Square/Triangle.
@@ -316,6 +358,16 @@ public class PlayerNetwork : NetworkBehaviour
     }
 
 #if ENABLE_INPUT_SYSTEM
+    private static Vector2 ApplyStickDeadzone(Vector2 value, float deadzone)
+    {
+        float magnitude = value.magnitude;
+        if (magnitude <= deadzone)
+            return Vector2.zero;
+
+        float remappedMagnitude = Mathf.InverseLerp(deadzone, 1f, magnitude);
+        return value.normalized * remappedMagnitude;
+    }
+
     private static bool WasPressed(Keyboard keyboard, KeyCode keyCode)
     {
         if (keyboard == null)
@@ -358,6 +410,16 @@ public class PlayerNetwork : NetworkBehaviour
 
         movementInput = Vector2.ClampMagnitude(movementInput, 1f);
 
+        bool hasMovementInput = movementInput.sqrMagnitude > 0.01f;
+        if (hasMovementInput)
+            StopDancing();
+
+        bool movingBackward = hasMovementInput && movementInput.y < -0.15f;
+        localMovingBackward = movingBackward;
+
+        if (IsOwner && replicatedBackwardMovement.Value != movingBackward)
+            replicatedBackwardMovement.Value = movingBackward;
+
         Vector3 inputDirection =
             transform.right * movementInput.x +
             transform.forward * movementInput.y;
@@ -389,8 +451,9 @@ public class PlayerNetwork : NetworkBehaviour
         yaw += mouseDelta.x * LookSensitivity;
         pitch -= mouseDelta.y * LookSensitivity;
 
-        yaw += gamepadLook.x * GamepadLookSensitivity * Time.deltaTime;
-        pitch -= gamepadLook.y * GamepadLookSensitivity * Time.deltaTime;
+        // Right stick is an angular rate, so unlike mouse delta it is scaled by frame time.
+        yaw += gamepadLook.x * gamepadLookSensitivity * Time.deltaTime;
+        pitch -= gamepadLook.y * gamepadLookSensitivity * Time.deltaTime;
 
         yaw = ClampAngle(yaw, MinYaw, MaxYaw);
         pitch = ClampAngle(pitch, MinPitch, MaxPitch);
@@ -437,8 +500,11 @@ public class PlayerNetwork : NetworkBehaviour
 
     public void StopDancing()
     {
-        if (IsOwner)
-            danceSelection.Value = 0;
+        if (!IsOwner || danceSelection.Value == 0)
+            return;
+
+        danceSelection.Value = 0;
+        ApplyDanceSelection(0);
     }
 
     /// <summary>
@@ -464,7 +530,7 @@ public class PlayerNetwork : NetworkBehaviour
     private void ApplyLobbyState(bool value)
     {
         if (playerAnimator != null && hasLobbyParameter)
-            playerAnimator.SetBool(lobbyHash, value);
+            SetAnimatorBool(lobbyHash, value);
 
         ApplyDanceActiveState();
     }
@@ -480,7 +546,7 @@ public class PlayerNetwork : NetworkBehaviour
             return;
 
         if (hasDanceParameter)
-            playerAnimator.SetInteger(danceIndexHash, danceIndex);
+            SetAnimatorInteger(danceIndexHash, danceIndex);
 
         ApplyDanceActiveState();
     }
@@ -490,7 +556,7 @@ public class PlayerNetwork : NetworkBehaviour
         if (playerAnimator != null && hasDanceActiveParameter)
         {
             bool danceIsSelected = danceSelection.Value > 0 && !lobbyState.Value;
-            playerAnimator.SetBool(danceActiveHash, danceIsSelected);
+            SetAnimatorBool(danceActiveHash, danceIsSelected);
         }
     }
 
@@ -505,6 +571,163 @@ public class PlayerNetwork : NetworkBehaviour
     {
         if (playerNameTag != null && !string.IsNullOrWhiteSpace(value))
             playerNameTag.SetPlayerName(value);
+    }
+
+    private void InitializeReverseWalkPlayable()
+    {
+        if (playerAnimator == null || playerAnimator.runtimeAnimatorController == null)
+            return;
+
+        if (backwardWalkClip == null)
+        {
+            AnimationClip[] clips = playerAnimator.runtimeAnimatorController.animationClips;
+            foreach (AnimationClip clip in clips)
+            {
+                if (clip == null)
+                    continue;
+
+                string clipName = clip.name.ToLowerInvariant();
+                if (clipName.Contains("walk") &&
+                    !clipName.Contains("back") &&
+                    !clipName.Contains("run"))
+                {
+                    backwardWalkClip = clip;
+                    break;
+                }
+            }
+        }
+
+        if (backwardWalkClip == null)
+        {
+            Debug.LogWarning(
+                "[PlayerNetwork] No walk clip was found automatically. " +
+                "Assign the forward walk clip to Backward Walk Clip to enable reverse backpedaling.",
+                this
+            );
+            return;
+        }
+
+        try
+        {
+            RuntimeAnimatorController controller = playerAnimator.runtimeAnimatorController;
+
+            animationGraph = PlayableGraph.Create($"PlayerAnimation_{OwnerClientId}");
+            animationGraph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
+
+            animatorControllerPlayable =
+                AnimatorControllerPlayable.Create(animationGraph, controller);
+
+            animationLayerMixer = AnimationLayerMixerPlayable.Create(animationGraph, 2);
+            animationGraph.Connect(animatorControllerPlayable, 0, animationLayerMixer, 0);
+            animationLayerMixer.SetInputWeight(0, 1f);
+            animationLayerMixer.SetInputWeight(1, 0f);
+            animationLayerMixer.SetLayerAdditive(1, false);
+
+            reverseWalkPlayable = AnimationClipPlayable.Create(animationGraph, backwardWalkClip);
+            reverseWalkPlayable.SetApplyFootIK(true);
+            reverseWalkPlayable.SetApplyPlayableIK(true);
+            reverseWalkPlayable.SetSpeed(0d);
+            animationGraph.Connect(reverseWalkPlayable, 0, animationLayerMixer, 1);
+
+            AnimationPlayableOutput output = AnimationPlayableOutput.Create(
+                animationGraph,
+                "PlayerAnimationOutput",
+                playerAnimator
+            );
+            output.SetSourcePlayable(animationLayerMixer);
+
+            animationGraph.Play();
+            reverseWalkTime = Mathf.Max(0f, backwardWalkClip.length - 0.0001f);
+            reverseWalkPlayable.SetTime(reverseWalkTime);
+            hasReverseWalkPlayable = true;
+        }
+        catch (Exception exception)
+        {
+            hasReverseWalkPlayable = false;
+            if (animationGraph.IsValid())
+                animationGraph.Destroy();
+
+            Debug.LogError(
+                $"[PlayerNetwork] Could not initialize reverse-walk playback: {exception.Message}",
+                this
+            );
+        }
+    }
+
+    private void UpdateReverseWalkAnimation()
+    {
+        if (!hasReverseWalkPlayable || !animationGraph.IsValid())
+            return;
+
+        bool shouldPlayBackward = IsOwner
+            ? localMovingBackward
+            : replicatedBackwardMovement.Value;
+
+        float targetWeight = shouldPlayBackward ? 1f : 0f;
+        reverseWalkLayerWeight = Mathf.MoveTowards(
+            reverseWalkLayerWeight,
+            targetWeight,
+            reverseWalkBlendSpeed * Time.deltaTime
+        );
+
+        animationLayerMixer.SetInputWeight(1, reverseWalkLayerWeight);
+
+        if (shouldPlayBackward)
+        {
+            if (!wasMovingBackward)
+                reverseWalkTime = Mathf.Max(0f, backwardWalkClip.length - 0.0001f);
+            else
+                reverseWalkTime -= Time.deltaTime;
+
+            reverseWalkTime = Mathf.Repeat(
+                reverseWalkTime,
+                Mathf.Max(0.01f, backwardWalkClip.length)
+            );
+
+            reverseWalkPlayable.SetTime(reverseWalkTime);
+        }
+
+        wasMovingBackward = shouldPlayBackward;
+    }
+
+    private void SetAnimatorBool(int hash, bool value)
+    {
+        if (animatorControllerPlayable.IsValid())
+            animatorControllerPlayable.SetBool(hash, value);
+        else if (playerAnimator != null)
+            playerAnimator.SetBool(hash, value);
+    }
+
+    private void SetAnimatorInteger(int hash, int value)
+    {
+        if (animatorControllerPlayable.IsValid())
+            animatorControllerPlayable.SetInteger(hash, value);
+        else if (playerAnimator != null)
+            playerAnimator.SetInteger(hash, value);
+    }
+
+    private void SetAnimatorFloat(int hash, float value)
+    {
+        if (animatorControllerPlayable.IsValid())
+            animatorControllerPlayable.SetFloat(hash, value);
+        else if (playerAnimator != null)
+            playerAnimator.SetFloat(hash, value);
+    }
+
+    private void SetAnimatorTrigger(int hash)
+    {
+        if (animatorControllerPlayable.IsValid())
+            animatorControllerPlayable.SetTrigger(hash);
+        else if (playerAnimator != null)
+            playerAnimator.SetTrigger(hash);
+    }
+
+    private void ResetAnimatorTrigger(int hash)
+    {
+        if (animatorControllerPlayable.IsValid())
+            animatorControllerPlayable.ResetTrigger(hash);
+        else if (playerAnimator != null)
+            playerAnimator.ResetTrigger(hash);
     }
 
     private void UpdateMovementAnimation()
@@ -535,7 +758,7 @@ public class PlayerNetwork : NetworkBehaviour
                 replicatedMovementParameter.Value = normalizedSpeed;
             }
 
-            playerAnimator.SetFloat(movementSpeedHash, normalizedSpeed);
+            SetAnimatorFloat(movementSpeedHash, normalizedSpeed);
         }
         else
         {
@@ -548,7 +771,7 @@ public class PlayerNetwork : NetworkBehaviour
                 Mathf.Max(0.01f, remoteAnimationSmoothTime)
             );
 
-            playerAnimator.SetFloat(movementSpeedHash, remoteMovementParameter);
+            SetAnimatorFloat(movementSpeedHash, remoteMovementParameter);
         }
     }
 
@@ -872,15 +1095,15 @@ public class PlayerNetwork : NetworkBehaviour
 
         // Clear other action triggers so a previous request cannot fire later.
         if (hasPunchTriggerParameter)
-            playerAnimator.ResetTrigger(punchTriggerHash);
+            ResetAnimatorTrigger(punchTriggerHash);
 
         if (hasPickupTriggerParameter)
-            playerAnimator.ResetTrigger(pickupTriggerHash);
+            ResetAnimatorTrigger(pickupTriggerHash);
 
         if (hasInteractTriggerParameter)
-            playerAnimator.ResetTrigger(interactTriggerHash);
+            ResetAnimatorTrigger(interactTriggerHash);
 
-        playerAnimator.SetTrigger(triggerHash);
+        SetAnimatorTrigger(triggerHash);
     }
 
     private void RequestPush()
@@ -1008,6 +1231,10 @@ public class PlayerNetwork : NetworkBehaviour
     public override void OnNetworkDespawn()
     {
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
+
+        if (animationGraph.IsValid())
+            animationGraph.Destroy();
+        hasReverseWalkPlayable = false;
         networkPlayerName.OnValueChanged -= OnPlayerNameChanged;
         lobbyState.OnValueChanged -= OnLobbyStateChanged;
 
