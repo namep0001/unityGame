@@ -70,9 +70,9 @@ public class PlayerNetwork : NetworkBehaviour
 
     [Header("Head Look")]
     [Tooltip("Maximum additive head pitch used to make the character appear to look up or down.")]
-    [SerializeField, Range(0f, 12f)] private float maxHeadTiltAngle = 7f;
-    [Tooltip("Scales camera pitch before applying it to the head bone.")]
-    [SerializeField, Range(0f, 0.5f)] private float headTiltMultiplier = 0.12f;
+    [SerializeField, Range(0f, 20f)] private float maxHeadTiltAngle = 14f;
+    [Tooltip("Scales camera pitch before applying it to the neck. 0.45 gives a noticeable but restrained look-up/look-down gesture.")]
+    [SerializeField, Range(0f, 1f)] private float headTiltMultiplier = 0.45f;
     [SerializeField, Min(0.01f)] private float headTiltSmoothTime = 0.08f;
     [SerializeField, Min(0.01f)] private float headLookSyncInterval = 0.05f;
 
@@ -145,6 +145,7 @@ public class PlayerNetwork : NetworkBehaviour
     private bool hasInteractTriggerParameter;
 
     private Transform headBone;
+    private Transform neckBone;
     private Transform cameraPivot;
     private Vector3 baseCameraPivotLocalPosition;
     private Vector3 cameraHeadOffsetLocal;
@@ -160,6 +161,7 @@ public class PlayerNetwork : NetworkBehaviour
     private float remoteVisualFacingAngle;
     private float remoteVisualFacingVelocity;
     private float nextHeadLookSyncTime;
+    private float nextControllerLookDiagnosticTime;
     private float headTiltAngle;
     private float headTiltVelocity;
     private Transform modelFacingPivot;
@@ -399,10 +401,18 @@ public class PlayerNetwork : NetworkBehaviour
             if (leftStick.sqrMagnitude > input.move.sqrMagnitude)
                 input.move = leftStick;
 
+            Vector2 rawRightStick = gamepad.rightStick.ReadValue();
+
+            // Some remappers expose the physical right stick on raw HID axes
+            // while the standard Gamepad rightStick remains at zero.
+            if (rawRightStick.sqrMagnitude < 0.0001f)
+                rawRightStick = ReadGenericDeviceLook(gamepad);
+
             Vector2 rightStick = ApplyStickDeadzone(
-                gamepad.rightStick.ReadValue(),
+                rawRightStick,
                 gamepadLookDeadzone
             );
+
             if (rightStick.sqrMagnitude > input.gamepadLook.sqrMagnitude)
                 input.gamepadLook = rightStick;
 
@@ -422,7 +432,7 @@ public class PlayerNetwork : NetworkBehaviour
             if (joystick == null || !joystick.added || !joystick.enabled)
                 continue;
 
-            Vector2 genericRightStick = ReadGenericJoystickLook(joystick);
+            Vector2 genericRightStick = ReadGenericDeviceLook(joystick);
             genericRightStick = ApplyStickDeadzone(
                 genericRightStick,
                 gamepadLookDeadzone
@@ -466,59 +476,123 @@ public class PlayerNetwork : NetworkBehaviour
 #endif
 
         input.move = Vector2.ClampMagnitude(input.move, 1f);
+
+#if ENABLE_INPUT_SYSTEM
+        if (IsOwner && Time.unscaledTime >= nextControllerLookDiagnosticTime)
+        {
+            nextControllerLookDiagnosticTime = Time.unscaledTime + 2f;
+
+            string liveDevices = string.Empty;
+            foreach (Gamepad connectedGamepad in Gamepad.all)
+            {
+                if (connectedGamepad == null || !connectedGamepad.added)
+                    continue;
+
+                Vector2 direct = connectedGamepad.rightStick.ReadValue();
+                Vector2 fallback = ReadGenericDeviceLook(connectedGamepad);
+                liveDevices +=
+                    $"{connectedGamepad.displayName}: rightStick={direct}, rawFallback={fallback}; ";
+            }
+
+            foreach (Joystick connectedJoystick in Joystick.all)
+            {
+                if (connectedJoystick == null || !connectedJoystick.added)
+                    continue;
+
+                liveDevices +=
+                    $"{connectedJoystick.displayName}: rawFallback={ReadGenericDeviceLook(connectedJoystick)}; ";
+            }
+
+            Debug.Log(
+                $"[PlayerNetwork] Live controller look output={input.gamepadLook}. {liveDevices}",
+                this
+            );
+        }
+#endif
+
         return input;
     }
 
 #if ENABLE_INPUT_SYSTEM
-    private static Vector2 ReadGenericJoystickLook(Joystick joystick)
+    private static Vector2 ReadGenericDeviceLook(InputDevice device)
     {
-        if (joystick == null)
+        if (device == null)
             return Vector2.zero;
 
-        // Prefer a Vector2 control explicitly named as the secondary/right stick.
-        foreach (InputControl control in joystick.allControls)
+        // First prefer explicitly named secondary-stick controls.
+        foreach (InputControl control in device.allControls)
         {
-            if (!(control is Vector2Control vectorControl))
-                continue;
-
             string controlName = control.name.ToLowerInvariant().Replace("_", "");
             string controlPath = control.path.ToLowerInvariant().Replace("_", "");
+
+            if (!(control is Vector2Control vectorControl))
+                continue;
 
             if (controlName.Contains("rightstick") ||
                 controlName.Contains("rightthumbstick") ||
                 controlPath.Contains("/rightstick") ||
-                controlPath.Contains("/rightthumbstick"))
+                controlPath.Contains("/rightthumbstick") ||
+                controlPath.Contains("/stick2"))
             {
                 return vectorControl.ReadValue();
             }
         }
 
-        // Generic HID fallback. Device descriptors commonly expose the
-        // secondary stick as RX/RY, Z/RZ, or numbered axes.
+        // Raw HID mappings often call the secondary stick RX/RY or expose
+        // it as the third/fourth axes. Check common variants on Gamepad too.
         string[][] axisPairs =
         {
             new[] { "rx", "ry" },
             new[] { "rightx", "righty" },
+            new[] { "rightstickx", "rightsticky" },
             new[] { "xrotation", "yrotation" },
+            new[] { "rotationx", "rotationy" },
             new[] { "axis3", "axis4" },
             new[] { "axis 3", "axis 4" },
             new[] { "axis4", "axis5" },
             new[] { "axis 4", "axis 5" },
-            new[] { "z", "rz" }
+            new[] { "z", "rz" },
+            new[] { "u", "v" }
         };
 
         foreach (string[] pair in axisPairs)
         {
-            AxisControl xAxis = FindJoystickAxis(joystick, pair[0]);
-            AxisControl yAxis = FindJoystickAxis(joystick, pair[1]);
+            AxisControl xAxis = FindDeviceAxis(device, pair[0]);
+            AxisControl yAxis = FindDeviceAxis(device, pair[1]);
 
             if (xAxis == null || yAxis == null)
                 continue;
 
-            return new Vector2(xAxis.ReadValue(), yAxis.ReadValue());
+            Vector2 candidate = new Vector2(xAxis.ReadValue(), yAxis.ReadValue());
+            if (candidate.sqrMagnitude > 0.0001f)
+                return candidate;
         }
 
         return Vector2.zero;
+    }
+
+    private static AxisControl FindDeviceAxis(InputDevice device, string requestedName)
+    {
+        string requested = requestedName.ToLowerInvariant().Replace("_", "").Replace(" ", "");
+
+        foreach (InputControl control in device.allControls)
+        {
+            if (!(control is AxisControl axis))
+                continue;
+
+            string name = control.name.ToLowerInvariant().Replace("_", "").Replace(" ", "");
+            string displayName = control.displayName.ToLowerInvariant().Replace("_", "").Replace(" ", "");
+            string path = control.path.ToLowerInvariant().Replace("_", "").Replace(" ", "");
+
+            if (name == requested ||
+                displayName == requested ||
+                path.EndsWith("/" + requested))
+            {
+                return axis;
+            }
+        }
+
+        return null;
     }
 
     private static AxisControl FindJoystickAxis(Joystick joystick, string requestedName)
@@ -652,6 +726,8 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void HandleLook(Vector2 mouseDelta, Vector2 gamepadLook)
     {
+        gamepadLookSensitivity = Mathf.Max(1f, gamepadLookSensitivity);
+
         yaw += mouseDelta.x * LookSensitivity;
         pitch -= mouseDelta.y * LookSensitivity;
 
@@ -829,7 +905,8 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void UpdateHeadTilt()
     {
-        if (headBone == null || maxHeadTiltAngle <= 0f || headTiltMultiplier <= 0f)
+        Transform tiltPivot = neckBone != null ? neckBone : headBone;
+        if (tiltPivot == null || maxHeadTiltAngle <= 0f || headTiltMultiplier <= 0f)
             return;
 
         float sourcePitch = IsOwner ? pitch : replicatedHeadLookPitch.Value;
@@ -848,7 +925,7 @@ public class PlayerNetwork : NetworkBehaviour
 
         // Animator evaluates its pose before LateUpdate. Multiplying the
         // current animated local rotation adds a small pitch without accumulating.
-        headBone.localRotation *= Quaternion.Euler(headTiltAngle, 0f, 0f);
+        tiltPivot.localRotation *= Quaternion.Euler(headTiltAngle, 0f, 0f);
     }
 
     private void InitializeReverseWalkPlayable()
@@ -1153,6 +1230,7 @@ public class PlayerNetwork : NetworkBehaviour
     private void CacheHeadBone()
     {
         headBone = null;
+        neckBone = null;
 
         if (playerAnimator == null)
             return;
@@ -1161,11 +1239,23 @@ public class PlayerNetwork : NetworkBehaviour
             playerAnimator.avatar.isValid &&
             playerAnimator.avatar.isHuman)
         {
+            neckBone = playerAnimator.GetBoneTransform(HumanBodyBones.Neck);
             headBone = playerAnimator.GetBoneTransform(HumanBodyBones.Head);
         }
 
+        if (neckBone == null)
+            neckBone = FindChildByName(playerAnimator.transform, "Neck");
+
         if (headBone == null)
             headBone = FindChildByName(playerAnimator.transform, "Head");
+
+        if (neckBone == null)
+        {
+            Debug.LogWarning(
+                "[PlayerNetwork] No Neck bone found. Head tilt will fall back to the Head bone.",
+                this
+            );
+        }
     }
 
     private Transform FindChildByName(Transform parent, string targetName)
