@@ -71,6 +71,15 @@ public class PlayerNetwork : NetworkBehaviour
         NetworkVariableWritePermission.Server
     );
 
+    // The owner publishes the blend-tree value. Observers smooth this value
+    // locally rather than estimating speed from networked transform snapshots.
+    private readonly NetworkVariable<float> replicatedMovementParameter =
+        new NetworkVariable<float>(
+            0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner
+        );
+
     private readonly NetworkVariable<FixedString64Bytes> networkPlayerName =
         new NetworkVariable<FixedString64Bytes>(
             default,
@@ -97,6 +106,11 @@ public class PlayerNetwork : NetworkBehaviour
     private Vector3 cameraHeadOffsetLocal;
     private Vector3 cameraPivotVelocity;
     private float localPlanarSpeed;
+    private float remoteMovementParameter;
+    private float remoteMovementParameterVelocity;
+
+    [Header("Remote Animation")]
+    [SerializeField, Min(0.01f)] private float remoteAnimationSmoothTime = 0.12f;
 
     private float yaw;
     private float pitch;
@@ -105,7 +119,6 @@ public class PlayerNetwork : NetworkBehaviour
     private float nextServerPushTime;
 
     private Vector3 pushVelocity;
-    private Vector3 previousPosition;
 
     private int danceIndexHash;
     private int movementSpeedHash;
@@ -151,6 +164,15 @@ public class PlayerNetwork : NetworkBehaviour
             Debug.LogError("[PlayerNetwork] No Animator was found on this player.", this);
         }
 
+        PlayerFootGrounding footGrounding = GetComponent<PlayerFootGrounding>();
+        if (footGrounding == null)
+            footGrounding = gameObject.AddComponent<PlayerFootGrounding>();
+
+        if (playerAnimator != null)
+            footGrounding.Initialize(playerAnimator);
+
+        remoteMovementParameter = replicatedMovementParameter.Value;
+
         SetupCameraRig();
 
         if (playerCamera != null)
@@ -174,7 +196,6 @@ public class PlayerNetwork : NetworkBehaviour
         if (playerNameTag != null)
             playerNameTag.SetVisible(!IsOwner);
 
-        previousPosition = transform.position;
         localPlanarSpeed = 0f;
 
         if (IsOwner)
@@ -488,35 +509,47 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void UpdateMovementAnimation()
     {
-        if (playerAnimator == null)
+        if (playerAnimator == null || !hasMovementSpeedParameter)
             return;
-
-        float speed;
 
         if (IsOwner)
         {
-            speed = localPlanarSpeed;
+            // The local player's value is based on actual movement input,
+            // not transform displacement, so it remains stable at any tick rate.
+            float walkSpeed = Mathf.Max(0.1f, MoveSpeed);
+            float runSpeed = Mathf.Max(walkSpeed + 0.1f, SprintSpeed);
+
+            float normalizedSpeed = localPlanarSpeed <= walkSpeed
+                ? 0.5f * Mathf.Clamp01(localPlanarSpeed / walkSpeed)
+                : 0.5f + 0.5f * Mathf.Clamp01(
+                    (localPlanarSpeed - walkSpeed) / (runSpeed - walkSpeed)
+                );
+
+            normalizedSpeed = Mathf.Clamp01(normalizedSpeed);
+
+            // Avoid network traffic for insignificant floating-point noise,
+            // but always publish an idle transition.
+            if (Mathf.Abs(replicatedMovementParameter.Value - normalizedSpeed) >= 0.015f ||
+                (normalizedSpeed <= 0.001f && replicatedMovementParameter.Value > 0.001f))
+            {
+                replicatedMovementParameter.Value = normalizedSpeed;
+            }
+
+            playerAnimator.SetFloat(movementSpeedHash, normalizedSpeed);
         }
         else
         {
-            Vector3 displacement = transform.position - previousPosition;
-            displacement.y = 0f;
-            speed = displacement.magnitude / Mathf.Max(Time.deltaTime, 0.0001f);
+            // The replicated value changes at network tick rate. Smooth it at
+            // render rate so remote Blend Trees do not snap/interruption-cycle.
+            remoteMovementParameter = Mathf.SmoothDamp(
+                remoteMovementParameter,
+                replicatedMovementParameter.Value,
+                ref remoteMovementParameterVelocity,
+                Mathf.Max(0.01f, remoteAnimationSmoothTime)
+            );
+
+            playerAnimator.SetFloat(movementSpeedHash, remoteMovementParameter);
         }
-
-        // Blend Tree thresholds: Idle=0, Walk=0.5, Run=1.
-        // Full walking speed maps exactly to 0.5; full sprint maps to 1.
-        float walkSpeed = Mathf.Max(0.1f, MoveSpeed);
-        float runSpeed = Mathf.Max(walkSpeed + 0.1f, SprintSpeed);
-
-        float normalizedSpeed = speed <= walkSpeed
-            ? 0.5f * Mathf.Clamp01(speed / walkSpeed)
-            : 0.5f + 0.5f * Mathf.Clamp01((speed - walkSpeed) / (runSpeed - walkSpeed));
-
-        if (hasMovementSpeedParameter)
-            playerAnimator.SetFloat(movementSpeedHash, normalizedSpeed);
-
-        previousPosition = transform.position;
     }
 
     private void CacheAnimatorParameters()
