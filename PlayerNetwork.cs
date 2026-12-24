@@ -6,6 +6,7 @@ using UnityEngine.Animations;
 using UnityEngine.Playables;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 #endif
 
 [RequireComponent(typeof(CharacterController))]
@@ -372,6 +373,22 @@ public class PlayerNetwork : NetworkBehaviour
             input.dance2Pressed |= gamepad.buttonNorth.wasPressedThisFrame;
             input.dance3Pressed |= gamepad.rightShoulder.wasPressedThisFrame;
         }
+        // Generic HID controllers can be reported as Joystick instead of
+        // Gamepad. Inspect their named controls for a secondary/right stick.
+        foreach (Joystick joystick in Joystick.all)
+        {
+            if (joystick == null || !joystick.added || !joystick.enabled)
+                continue;
+
+            Vector2 genericRightStick = ReadGenericJoystickLook(joystick);
+            genericRightStick = ApplyStickDeadzone(
+                genericRightStick,
+                gamepadLookDeadzone
+            );
+
+            if (genericRightStick.sqrMagnitude > input.gamepadLook.sqrMagnitude)
+                input.gamepadLook = genericRightStick;
+        }
 #endif
 
 #if ENABLE_LEGACY_INPUT_MANAGER
@@ -411,6 +428,81 @@ public class PlayerNetwork : NetworkBehaviour
     }
 
 #if ENABLE_INPUT_SYSTEM
+    private static Vector2 ReadGenericJoystickLook(Joystick joystick)
+    {
+        if (joystick == null)
+            return Vector2.zero;
+
+        // Prefer a Vector2 control explicitly named as the secondary/right stick.
+        foreach (InputControl control in joystick.allControls)
+        {
+            if (!(control is Vector2Control vectorControl))
+                continue;
+
+            string controlName = control.name.ToLowerInvariant().Replace("_", "");
+            string controlPath = control.path.ToLowerInvariant().Replace("_", "");
+
+            if (controlName.Contains("rightstick") ||
+                controlName.Contains("rightthumbstick") ||
+                controlPath.Contains("/rightstick") ||
+                controlPath.Contains("/rightthumbstick"))
+            {
+                return vectorControl.ReadValue();
+            }
+        }
+
+        // Generic HID fallback. Device descriptors commonly expose the
+        // secondary stick as RX/RY, Z/RZ, or numbered axes.
+        string[][] axisPairs =
+        {
+            new[] { "rx", "ry" },
+            new[] { "rightx", "righty" },
+            new[] { "xrotation", "yrotation" },
+            new[] { "axis3", "axis4" },
+            new[] { "axis 3", "axis 4" },
+            new[] { "axis4", "axis5" },
+            new[] { "axis 4", "axis 5" },
+            new[] { "z", "rz" }
+        };
+
+        foreach (string[] pair in axisPairs)
+        {
+            AxisControl xAxis = FindJoystickAxis(joystick, pair[0]);
+            AxisControl yAxis = FindJoystickAxis(joystick, pair[1]);
+
+            if (xAxis == null || yAxis == null)
+                continue;
+
+            return new Vector2(xAxis.ReadValue(), yAxis.ReadValue());
+        }
+
+        return Vector2.zero;
+    }
+
+    private static AxisControl FindJoystickAxis(Joystick joystick, string requestedName)
+    {
+        string requested = requestedName.ToLowerInvariant().Replace("_", "");
+
+        foreach (InputControl control in joystick.allControls)
+        {
+            if (!(control is AxisControl axis))
+                continue;
+
+            string name = control.name.ToLowerInvariant().Replace("_", "");
+            string displayName = control.displayName.ToLowerInvariant().Replace("_", "");
+            string path = control.path.ToLowerInvariant().Replace("_", "");
+
+            if (name == requested ||
+                displayName == requested ||
+                path.EndsWith("/" + requested))
+            {
+                return axis;
+            }
+        }
+
+        return null;
+    }
+
     private static Vector2 ApplyStickDeadzone(Vector2 value, float deadzone)
     {
         float magnitude = value.magnitude;
