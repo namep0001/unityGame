@@ -60,8 +60,8 @@ public class PlayerNetwork : NetworkBehaviour
     [Tooltip("Maximum camera translation inherited from the animated head bone, in metres.")]
     [SerializeField, Min(0f)] private float maxHeadCameraOffset = 0.2f;
     [Header("Controller Look")]
-    [Tooltip("Right-stick camera rotation rate in degrees per second. Lower values produce slower camera turning.")]
-    [SerializeField, Range(30f, 360f)] private float rightStickLookRate = 180f;
+    [Tooltip("Right-stick camera rotation rate in degrees per second.")]
+    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 360f;
     [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.08f;
 
     [Header("Directional Locomotion")]
@@ -765,14 +765,14 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void HandleLook(Vector2 mouseDelta, Vector2 gamepadLook)
     {
-        rightStickLookRate = Mathf.Clamp(rightStickLookRate, 30f, 360f);
+        gamepadLookSensitivity = Mathf.Max(1f, gamepadLookSensitivity);
 
         yaw += mouseDelta.x * LookSensitivity;
         pitch -= mouseDelta.y * LookSensitivity;
 
         // Right stick is an angular rate, so unlike mouse delta it is scaled by frame time.
-        yaw += gamepadLook.x * rightStickLookRate * Time.deltaTime;
-        pitch -= gamepadLook.y * rightStickLookRate * Time.deltaTime;
+        yaw += gamepadLook.x * gamepadLookSensitivity * Time.deltaTime;
+        pitch -= gamepadLook.y * gamepadLookSensitivity * Time.deltaTime;
 
         yaw = ClampAngle(yaw, MinYaw, MaxYaw);
         pitch = ClampAngle(pitch, MinPitch, MaxPitch);
