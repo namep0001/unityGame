@@ -521,11 +521,23 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void CacheAnimatorParameters()
     {
-        hasDanceParameter = TryGetAnimatorParameter(
-            danceIndexParameter,
-            AnimatorControllerParameterType.Int,
-            out danceIndexHash
-        );
+        // Accept common controller naming variants as well as the Inspector override.
+        hasDanceParameter =
+            TryGetAnimatorParameter(
+                danceIndexParameter,
+                AnimatorControllerParameterType.Int,
+                out danceIndexHash
+            ) ||
+            TryGetAnimatorParameter(
+                "DanceIndex",
+                AnimatorControllerParameterType.Int,
+                out danceIndexHash
+            ) ||
+            TryGetAnimatorParameter(
+                "Index",
+                AnimatorControllerParameterType.Int,
+                out danceIndexHash
+            );
 
         // Supports both the older "Speed" parameter and the newer "MoveSpeed" setup.
         hasMovementSpeedParameter =
