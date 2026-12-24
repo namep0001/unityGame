@@ -2,6 +2,9 @@ using System;
 using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 [RequireComponent(typeof(CharacterController))]
 [RequireComponent(typeof(NetworkObject))]
@@ -40,7 +43,6 @@ public class PlayerNetwork : NetworkBehaviour
     [Header("Visuals")]
     [SerializeField] private Animator playerAnimator;
     [SerializeField] private PlayerNameTag playerNameTag;
-    [SerializeField] private MusicManager musicManager;
     [SerializeField] private string danceIndexParameter = "DanceIndex";
     [SerializeField] private string movementSpeedParameter = "MoveSpeed";
     [SerializeField] private string danceActiveParameter = "DanceActive";
@@ -49,15 +51,17 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private string pickupTriggerParameter = "PickUp";
     [SerializeField] private string interactTriggerParameter = "Interact";
 
-    [Header("Dance Rules")]
-    [Tooltip("Automatically pick a random dance whenever synchronized music starts or resumes.")]
-    [SerializeField] private bool randomizeDanceOnMusicStart = true;
+    [Header("Camera Follow")]
+    [Tooltip("Follow animated head position gently, without inheriting head rotation.")]
+    [SerializeField] private bool followHeadPosition = true;
+    [SerializeField, Min(0f)] private float cameraFollowSmoothTime = 0.16f;
+    [Tooltip("Maximum camera movement caused by head animation, in metres.")]
+    [SerializeField, Range(0f, 0.25f)] private float maxHeadCameraOffset = 0.10f;
 
-    [Tooltip("Prevent walking and running while the music is playing. Movement returns during pauses.")]
-    [SerializeField] private bool freezeMovementWhileMusicPlays = true;
-
-    [Tooltip("Enable the 1, 2, and 3 keyboard overrides for manual dance selection.")]
-    [SerializeField] private bool allowManualDanceSelection = false;
+    [Header("Controller")]
+    [SerializeField, Range(0.05f, 0.5f)] private float controllerLookDeadzone = 0.15f;
+    [SerializeField] private float controllerLookSensitivity = 140f;
+    [SerializeField] private float controllerMoveDeadzone = 0.15f;
 
     [Header("Head Look")]
     [SerializeField] private bool animateHeadLook = true;
@@ -110,9 +114,10 @@ public class PlayerNetwork : NetworkBehaviour
     private float remoteLookPitch;
     private float lastSentLookPitch;
     private float nextLookPitchSyncTime;
-    private float nextMusicManagerSearchTime;
-    private bool isSubscribedToMusic;
-    private bool musicIsPlaying;
+    private Vector3 cameraHeadOffsetInPlayerSpace;
+    private Vector3 cameraFollowVelocity;
+    private Vector3 cameraInitialLocalPosition;
+    private bool cameraFollowInitialized;
 
     private float yaw;
     private float pitch;
@@ -182,7 +187,7 @@ public class PlayerNetwork : NetworkBehaviour
             CacheHeadBone();
         }
 
-        BindMusicManager();
+        InitializeCameraFollow();
 
         danceSelection.OnValueChanged += OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged += OnPlayerNameChanged;
@@ -217,13 +222,6 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void Update()
     {
-        if (IsSpawned && musicManager == null &&
-            Time.unscaledTime >= nextMusicManagerSearchTime)
-        {
-            nextMusicManagerSearchTime = Time.unscaledTime + 1f;
-            BindMusicManager();
-        }
-
         if (IsOwner && isControlling)
             HandleOwnerInput();
 
@@ -235,21 +233,104 @@ public class PlayerNetwork : NetworkBehaviour
         HandleMovement();
         HandleLook();
 
-        if (allowManualDanceSelection)
-        {
-            if (Input.GetKeyDown(KeyCode.Alpha1))
-                SelectDance(1);
-            else if (Input.GetKeyDown(KeyCode.Alpha2))
-                SelectDance(2);
-            else if (Input.GetKeyDown(KeyCode.Alpha3))
-                SelectDance(3);
-        }
+        if (WasDancePressed(1))
+            SelectDance(1);
+        else if (WasDancePressed(2))
+            SelectDance(2);
+        else if (WasDancePressed(3))
+            SelectDance(3);
 
-        if (Input.GetKeyDown(interactKey))
+        if (WasInteractPressed())
             TryInteract();
 
-        if (Input.GetKeyDown(pushKey))
+        if (WasPushPressed())
             RequestPush();
+    }
+
+    private bool IsUsingGamepad()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null;
+#else
+        string[] joystickNames = Input.GetJoystickNames();
+        return joystickNames != null && joystickNames.Length > 0;
+#endif
+    }
+
+    private Vector2 ReadMoveInput()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null)
+        {
+            Vector2 stick = Gamepad.current.leftStick.ReadValue();
+            if (stick.magnitude > controllerMoveDeadzone)
+                return stick;
+        }
+#endif
+        Vector2 keyboard = new Vector2(
+            Input.GetAxisRaw("Horizontal"),
+            Input.GetAxisRaw("Vertical")
+        );
+        return Vector2.ClampMagnitude(keyboard, 1f);
+    }
+
+    private Vector2 ReadLookInput()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null)
+        {
+            Vector2 stick = Gamepad.current.rightStick.ReadValue();
+            if (stick.magnitude < controllerLookDeadzone)
+                return Vector2.zero;
+
+            return stick;
+        }
+#endif
+        return new Vector2(
+            Input.GetAxisRaw("Mouse X"),
+            Input.GetAxisRaw("Mouse Y")
+        );
+    }
+
+    private bool IsSprintHeld()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null && Gamepad.current.leftStickButton.isPressed)
+            return true;
+#endif
+        return Input.GetKey(KeyCode.LeftShift);
+    }
+
+    private bool WasDancePressed(int dance)
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null)
+        {
+            if (dance == 1 && Gamepad.current.dpad.left.wasPressedThisFrame) return true;
+            if (dance == 2 && Gamepad.current.dpad.up.wasPressedThisFrame) return true;
+            if (dance == 3 && Gamepad.current.dpad.right.wasPressedThisFrame) return true;
+        }
+#endif
+        KeyCode key = dance == 1 ? KeyCode.Alpha1 : dance == 2 ? KeyCode.Alpha2 : KeyCode.Alpha3;
+        return Input.GetKeyDown(key);
+    }
+
+    private bool WasInteractPressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null && Gamepad.current.buttonWest.wasPressedThisFrame)
+            return true;
+#endif
+        return Input.GetKeyDown(interactKey);
+    }
+
+    private bool WasPushPressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null && Gamepad.current.buttonEast.wasPressedThisFrame)
+            return true;
+#endif
+        return Input.GetKeyDown(pushKey);
     }
 
     private void HandleMovement()
@@ -257,21 +338,14 @@ public class PlayerNetwork : NetworkBehaviour
         if (movementController == null)
             return;
 
-        float horizontal = Input.GetAxisRaw("Horizontal");
-        float vertical = Input.GetAxisRaw("Vertical");
-
+        Vector2 moveInput = ReadMoveInput();
         Vector3 inputDirection =
-            transform.right * horizontal +
-            transform.forward * vertical;
+            transform.right * moveInput.x +
+            transform.forward * moveInput.y;
 
         inputDirection = Vector3.ClampMagnitude(inputDirection, 1f);
 
-        // Music phase forces the player to dance in place.
-        // During a pause, normal movement is restored so the player can collect money.
-        if (freezeMovementWhileMusicPlays && musicIsPlaying && !lobbyState.Value)
-            inputDirection = Vector3.zero;
-
-        float currentSpeed = Input.GetKey(KeyCode.LeftShift)
+        float currentSpeed = IsSprintHeld()
             ? SprintSpeed
             : MoveSpeed;
 
@@ -297,8 +371,14 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void HandleLook()
     {
-        yaw += Input.GetAxisRaw("Mouse X") * LookSensitivity;
-        pitch -= Input.GetAxisRaw("Mouse Y") * LookSensitivity;
+        Vector2 lookInput = ReadLookInput();
+
+        float lookSensitivity = IsUsingGamepad()
+            ? controllerLookSensitivity * Time.deltaTime
+            : LookSensitivity;
+
+        yaw += lookInput.x * lookSensitivity;
+        pitch -= lookInput.y * lookSensitivity;
 
         yaw = ClampAngle(yaw, MinYaw, MaxYaw);
         pitch = ClampAngle(pitch, MinPitch, MaxPitch);
@@ -306,7 +386,11 @@ public class PlayerNetwork : NetworkBehaviour
         transform.rotation = Quaternion.Euler(0f, yaw, 0f);
 
         if (playerCamera != null)
+        {
+            // The camera is kept under the Player root, never under the animated
+            // Head bone. It therefore follows player yaw but ignores head roll/nods.
             playerCamera.transform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+        }
 
         PublishLookPitch();
     }
@@ -397,69 +481,7 @@ public class PlayerNetwork : NetworkBehaviour
     private void ApplyDanceActiveState()
     {
         if (playerAnimator != null && hasDanceActiveParameter)
-        {
-            bool musicAllowsDancing =
-                musicManager != null &&
-                musicIsPlaying &&
-                !lobbyState.Value;
-
-            playerAnimator.SetBool(
-                danceActiveHash,
-                danceSelection.Value > 0 && musicAllowsDancing
-            );
-        }
-    }
-
-    private void BindMusicManager()
-    {
-        if (musicManager == null)
-            musicManager = FindObjectOfType<MusicManager>();
-
-        if (musicManager == null || isSubscribedToMusic)
-            return;
-
-        musicManager.PlaybackChanged += OnMusicPlaybackChanged;
-        isSubscribedToMusic = true;
-
-        musicIsPlaying = musicManager.IsMusicPlaying;
-
-        // A player may spawn after the round music has already begun.
-        if (IsOwner && musicIsPlaying && randomizeDanceOnMusicStart)
-            SelectRandomDanceForMusic();
-
-        ApplyDanceActiveState();
-    }
-
-    private void OnMusicPlaybackChanged(bool isPlaying)
-    {
-        bool musicJustStarted = isPlaying && !musicIsPlaying;
-        musicIsPlaying = isPlaying;
-
-        // Each player chooses their own dance. The owner writes the existing
-        // NetworkVariable, so every other client sees that same player's choice.
-        if (musicJustStarted && IsOwner && randomizeDanceOnMusicStart)
-            SelectRandomDanceForMusic();
-
-        ApplyDanceActiveState();
-    }
-
-    private void SelectRandomDanceForMusic()
-    {
-        if (!IsOwner)
-            return;
-
-        int randomDance = UnityEngine.Random.Range(1, 4); // 1, 2, or 3
-
-        danceSelection.Value = randomDance;
-
-        // Apply locally immediately; the NetworkVariable replicates the same
-        // selection to the other clients.
-        ApplyDanceSelection(randomDance);
-
-        Debug.Log(
-            $"[PlayerNetwork] {PlayerDisplayName} randomly selected Dance {randomDance}.",
-            this
-        );
+            playerAnimator.SetBool(danceActiveHash, danceSelection.Value > 0);
     }
 
     private void OnPlayerNameChanged(
@@ -477,21 +499,80 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void UpdateMovementAnimation()
     {
-        Vector3 displacement = transform.position - previousPosition;
-        displacement.y = 0f;
+        if (playerAnimator == null || !hasMovementSpeedParameter)
+            return;
 
-        float speed = displacement.magnitude / Mathf.Max(Time.deltaTime, 0.0001f);
+        float targetSpeed = 0f;
 
-        // Blend Tree thresholds are 0 (Idle), 0.5 (Walk), and 1 (Run).
-        // Normalize world speed so movement at MoveSpeed blends to walking,
-        // while SprintSpeed reaches the run threshold.
-        float maximumSpeed = Mathf.Max(0.1f, Mathf.Max(MoveSpeed, SprintSpeed));
-        float normalizedSpeed = Mathf.Clamp01(speed / maximumSpeed);
+        if (IsOwner && isControlling)
+        {
+            Vector2 moveInput = ReadMoveInput();
+            if (moveInput.sqrMagnitude > controllerMoveDeadzone * controllerMoveDeadzone)
+                targetSpeed = IsSprintHeld() ? 1f : 0.5f;
+        }
+        else
+        {
+            Vector3 displacement = transform.position - previousPosition;
+            displacement.y = 0f;
 
-        if (playerAnimator != null && hasMovementSpeedParameter)
-            playerAnimator.SetFloat(movementSpeedHash, normalizedSpeed, 0.1f, Time.deltaTime);
+            float worldSpeed = displacement.magnitude / Mathf.Max(Time.deltaTime, 0.0001f);
+            float walkSpeed = Mathf.Max(0.1f, MoveSpeed);
+            float runSpeed = Mathf.Max(walkSpeed + 0.1f, SprintSpeed);
 
+            targetSpeed = worldSpeed < walkSpeed * 0.2f
+                ? 0f
+                : worldSpeed < (walkSpeed + runSpeed) * 0.5f
+                    ? 0.5f
+                    : 1f;
+        }
+
+        playerAnimator.SetFloat(movementSpeedHash, targetSpeed, 0.08f, Time.deltaTime);
         previousPosition = transform.position;
+    }
+
+    private void InitializeCameraFollow()
+    {
+        if (playerCamera == null)
+            return;
+
+        // Reparent camera to the Player root while preserving its current world pose.
+        // This removes any imported head-bone rotation from the camera hierarchy.
+        if (playerCamera.transform.parent != transform)
+            playerCamera.transform.SetParent(transform, true);
+
+        cameraInitialLocalPosition = playerCamera.transform.localPosition;
+
+        if (headBone != null)
+        {
+            Vector3 headInPlayerSpace = transform.InverseTransformPoint(headBone.position);
+            cameraHeadOffsetInPlayerSpace = cameraInitialLocalPosition - headInPlayerSpace;
+        }
+
+        cameraFollowInitialized = true;
+    }
+
+    private void UpdateCameraFollow()
+    {
+        if (!followHeadPosition || !cameraFollowInitialized ||
+            playerCamera == null || headBone == null)
+            return;
+
+        Vector3 headInPlayerSpace = transform.InverseTransformPoint(headBone.position);
+        Vector3 targetLocalPosition = headInPlayerSpace + cameraHeadOffsetInPlayerSpace;
+
+        // Limit animation-driven camera movement to avoid large nods/bobs.
+        Vector3 delta = targetLocalPosition - cameraInitialLocalPosition;
+        if (delta.magnitude > maxHeadCameraOffset && delta.sqrMagnitude > 0.0001f)
+            delta = delta.normalized * maxHeadCameraOffset;
+
+        targetLocalPosition = cameraInitialLocalPosition + delta;
+
+        playerCamera.transform.localPosition = Vector3.SmoothDamp(
+            playerCamera.transform.localPosition,
+            targetLocalPosition,
+            ref cameraFollowVelocity,
+            cameraFollowSmoothTime
+        );
     }
 
     private void CacheAnimatorParameters()
@@ -630,6 +711,8 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void LateUpdate()
     {
+        UpdateCameraFollow();
+
         if (!animateHeadLook || playerAnimator == null || headBone == null)
             return;
 
@@ -931,11 +1014,6 @@ public class PlayerNetwork : NetworkBehaviour
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged -= OnPlayerNameChanged;
         lobbyState.OnValueChanged -= OnLobbyStateChanged;
-
-        if (musicManager != null && isSubscribedToMusic)
-            musicManager.PlaybackChanged -= OnMusicPlaybackChanged;
-
-        isSubscribedToMusic = false;
 
         if (IsOwner)
         {
