@@ -491,7 +491,8 @@ public class PlayerNetwork : NetworkBehaviour
                 Vector2 direct = connectedGamepad.rightStick.ReadValue();
                 Vector2 fallback = ReadGenericDeviceLook(connectedGamepad);
                 liveDevices +=
-                    $"{connectedGamepad.displayName}: rightStick={direct}, rawFallback={fallback}; ";
+                    $"{connectedGamepad.displayName}: rightStick={direct}, rawFallback={fallback}, " +
+                    $"axes={GetDeviceAxisDebugString(connectedGamepad)}; ";
             }
 
             foreach (Joystick connectedJoystick in Joystick.all)
@@ -534,7 +535,9 @@ public class PlayerNetwork : NetworkBehaviour
                 controlPath.Contains("/rightthumbstick") ||
                 controlPath.Contains("/stick2"))
             {
-                return vectorControl.ReadValue();
+                Vector2 namedStick = vectorControl.ReadValue();
+                if (namedStick.sqrMagnitude > 0.0001f)
+                    return namedStick;
             }
         }
 
@@ -584,9 +587,23 @@ public class PlayerNetwork : NetworkBehaviour
             string displayName = control.displayName.ToLowerInvariant().Replace("_", "").Replace(" ", "");
             string path = control.path.ToLowerInvariant().Replace("_", "").Replace(" ", "");
 
+            bool rightStickX =
+                requested == "rightstickx" &&
+                (path.Contains("/rightstick/x") ||
+                 path.Contains("/rightthumbstick/x") ||
+                 path.Contains("/stick2/x"));
+
+            bool rightStickY =
+                requested == "rightsticky" &&
+                (path.Contains("/rightstick/y") ||
+                 path.Contains("/rightthumbstick/y") ||
+                 path.Contains("/stick2/y"));
+
             if (name == requested ||
                 displayName == requested ||
-                path.EndsWith("/" + requested))
+                path.EndsWith("/" + requested) ||
+                rightStickX ||
+                rightStickY)
             {
                 return axis;
             }
@@ -617,6 +634,22 @@ public class PlayerNetwork : NetworkBehaviour
         }
 
         return null;
+    }
+
+    private static string GetDeviceAxisDebugString(InputDevice device)
+    {
+        if (device == null)
+            return "no device";
+
+        string result = string.Empty;
+
+        foreach (InputControl control in device.allControls)
+        {
+            if (control is AxisControl axis)
+                result += $"{control.name}={axis.ReadValue():0.00} ({control.path}), ";
+        }
+
+        return string.IsNullOrEmpty(result) ? "no axis controls" : result;
     }
 
     private static Vector2 ApplyStickDeadzone(Vector2 value, float deadzone)
