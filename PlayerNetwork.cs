@@ -214,6 +214,11 @@ public class PlayerNetwork : NetworkBehaviour
         pitch = 0f;
         isControlling = IsOwner;
 
+#if ENABLE_INPUT_SYSTEM
+        if (IsOwner)
+            LogConnectedControllerDevices();
+#endif
+
 #if !ENABLE_INPUT_SYSTEM
         Debug.LogWarning(
             "[PlayerNetwork] Unity Input System is not enabled in this build. " +
@@ -300,6 +305,43 @@ public class PlayerNetwork : NetworkBehaviour
         UpdateVisualFacing();
         PublishHeadLookPitch();
     }
+
+#if ENABLE_INPUT_SYSTEM
+    private void LogConnectedControllerDevices()
+    {
+        Debug.Log(
+            $"[PlayerNetwork] Input devices: {Gamepad.all.Count} Gamepad(s), " +
+            $"{Joystick.all.Count} generic Joystick(s).",
+            this
+        );
+
+        foreach (Gamepad gamepad in Gamepad.all)
+        {
+            Debug.Log(
+                $"[PlayerNetwork] Gamepad detected: {gamepad.displayName} " +
+                $"(layout: {gamepad.layout}, rightStick: {gamepad.rightStick.ReadValue()}).",
+                this
+            );
+        }
+
+        foreach (Joystick joystick in Joystick.all)
+        {
+            string controlList = string.Empty;
+
+            foreach (InputControl control in joystick.allControls)
+            {
+                if (control is AxisControl || control is Vector2Control)
+                    controlList += $"{control.name} [{control.path}] ({control.GetType().Name}), ";
+            }
+
+            Debug.Log(
+                $"[PlayerNetwork] Generic Joystick detected: {joystick.displayName} " +
+                $"(layout: {joystick.layout}). Axis controls: {controlList}",
+                this
+            );
+        }
+    }
+#endif
 
     private struct PlayerInputFrame
     {
