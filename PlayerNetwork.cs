@@ -60,8 +60,20 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField, Min(0f)] private float maxHeadCameraOffset = 0.2f;
     [Header("Controller Look")]
     [Tooltip("Right-stick camera rotation rate in degrees per second.")]
-    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 240f;
-    [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.14f;
+    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 360f;
+    [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.08f;
+
+    [Header("Directional Locomotion")]
+    [Tooltip("How quickly the visual body turns toward the movement direction. The camera/root stays facing the look direction.")]
+    [SerializeField, Min(0.01f)] private float visualFacingSmoothTime = 0.12f;
+
+    [Header("Head Look")]
+    [Tooltip("Maximum additive head pitch used to make the character appear to look up or down.")]
+    [SerializeField, Range(0f, 12f)] private float maxHeadTiltAngle = 7f;
+    [Tooltip("Scales camera pitch before applying it to the head bone.")]
+    [SerializeField, Range(0f, 0.5f)] private float headTiltMultiplier = 0.12f;
+    [SerializeField, Min(0.01f)] private float headTiltSmoothTime = 0.08f;
+    [SerializeField, Min(0.01f)] private float headLookSyncInterval = 0.05f;
 
     [Header("Backward Walking")]
     [Tooltip("Optional override. When empty, the script searches the Animator Controller for a clip containing 'walk' in its name.")]
@@ -97,6 +109,20 @@ public class PlayerNetwork : NetworkBehaviour
             NetworkVariableWritePermission.Owner
         );
 
+    private readonly NetworkVariable<float> replicatedVisualFacingAngle =
+        new NetworkVariable<float>(
+            0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner
+        );
+
+    private readonly NetworkVariable<float> replicatedHeadLookPitch =
+        new NetworkVariable<float>(
+            0f,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner
+        );
+
     private readonly NetworkVariable<FixedString64Bytes> networkPlayerName =
         new NetworkVariable<FixedString64Bytes>(
             default,
@@ -127,6 +153,16 @@ public class PlayerNetwork : NetworkBehaviour
     private float remoteMovementParameterVelocity;
     private bool localMovingBackward;
     private bool wasMovingBackward;
+    private float localVisualFacingTarget;
+    private float localVisualFacingAngle;
+    private float localVisualFacingVelocity;
+    private float remoteVisualFacingAngle;
+    private float remoteVisualFacingVelocity;
+    private float nextHeadLookSyncTime;
+    private float headTiltAngle;
+    private float headTiltVelocity;
+    private Transform modelFacingPivot;
+    private Quaternion modelFacingBaseRotation;
     private float reverseWalkTime;
     private float reverseWalkLayerWeight;
     private PlayableGraph animationGraph;
@@ -204,9 +240,19 @@ public class PlayerNetwork : NetworkBehaviour
             footGrounding = gameObject.AddComponent<PlayerFootGrounding>();
 
         if (playerAnimator != null)
+        {
             footGrounding.Initialize(playerAnimator);
 
+            modelFacingPivot = footGrounding.Pivot != null
+                ? footGrounding.Pivot
+                : playerAnimator.transform;
+
+            modelFacingBaseRotation = modelFacingPivot.localRotation;
+        }
+
         remoteMovementParameter = replicatedMovementParameter.Value;
+        remoteVisualFacingAngle = replicatedVisualFacingAngle.Value;
+        headTiltAngle = 0f;
 
         SetupCameraRig();
 
@@ -250,6 +296,8 @@ public class PlayerNetwork : NetworkBehaviour
 
         UpdateMovementAnimation();
         UpdateReverseWalkAnimation();
+        UpdateVisualFacing();
+        PublishHeadLookPitch();
     }
 
     private struct PlayerInputFrame
@@ -296,33 +344,25 @@ public class PlayerNetwork : NetworkBehaviour
         if (mouse != null)
             input.mouseLook = mouse.delta.ReadValue();
 
-        Gamepad gamepad = Gamepad.current;
-        if (gamepad == null || !gamepad.added || !gamepad.enabled)
+        // Poll every connected Gamepad. Some PlayStation/Steam controller
+        // layouts do not reliably become Gamepad.current when only the right
+        // stick is touched, so choose the strongest stick values across devices.
+        foreach (Gamepad gamepad in Gamepad.all)
         {
-            gamepad = null;
+            if (gamepad == null || !gamepad.added || !gamepad.enabled)
+                continue;
 
-            foreach (Gamepad connectedGamepad in Gamepad.all)
-            {
-                if (connectedGamepad != null &&
-                    connectedGamepad.added &&
-                    connectedGamepad.enabled)
-                {
-                    gamepad = connectedGamepad;
-                    break;
-                }
-            }
-        }
-
-        if (gamepad != null)
-        {
             Vector2 leftStick = ApplyStickDeadzone(gamepad.leftStick.ReadValue(), 0.12f);
             if (leftStick.sqrMagnitude > input.move.sqrMagnitude)
                 input.move = leftStick;
 
-            input.gamepadLook = ApplyStickDeadzone(
+            Vector2 rightStick = ApplyStickDeadzone(
                 gamepad.rightStick.ReadValue(),
                 gamepadLookDeadzone
             );
+            if (rightStick.sqrMagnitude > input.gamepadLook.sqrMagnitude)
+                input.gamepadLook = rightStick;
+
             input.sprint |= gamepad.leftShoulder.isPressed || gamepad.leftStickButton.isPressed;
 
             // Xbox: A/B/X/Y. PlayStation: Cross/Circle/Square/Triangle.
@@ -432,6 +472,23 @@ public class PlayerNetwork : NetworkBehaviour
 
         if (IsOwner && replicatedBackwardMovement.Value != movingBackward)
             replicatedBackwardMovement.Value = movingBackward;
+
+        if (hasMovementInput)
+        {
+            float movementAngle = Mathf.Atan2(movementInput.x, movementInput.y) * Mathf.Rad2Deg;
+
+            // Forward/diagonal-forward: face the direction of travel.
+            // Backward/diagonal-backward: face opposite travel so the reversed
+            // walk clip moves the character backward while keeping its chest forward.
+            if (movingBackward)
+                movementAngle = Mathf.DeltaAngle(0f, movementAngle - 180f);
+
+            localVisualFacingTarget = movementAngle;
+        }
+        else
+        {
+            localVisualFacingTarget = 0f;
+        }
 
         Vector3 inputDirection =
             transform.right * movementInput.x +
@@ -584,6 +641,80 @@ public class PlayerNetwork : NetworkBehaviour
     {
         if (playerNameTag != null && !string.IsNullOrWhiteSpace(value))
             playerNameTag.SetPlayerName(value);
+    }
+
+    private void UpdateVisualFacing()
+    {
+        if (modelFacingPivot == null)
+            return;
+
+        if (IsOwner)
+        {
+            localVisualFacingAngle = Mathf.SmoothDampAngle(
+                localVisualFacingAngle,
+                localVisualFacingTarget,
+                ref localVisualFacingVelocity,
+                visualFacingSmoothTime
+            );
+
+            if (Mathf.Abs(Mathf.DeltaAngle(
+                    replicatedVisualFacingAngle.Value,
+                    localVisualFacingAngle
+                )) > 0.5f)
+            {
+                replicatedVisualFacingAngle.Value = localVisualFacingAngle;
+            }
+
+            modelFacingPivot.localRotation =
+                modelFacingBaseRotation * Quaternion.Euler(0f, localVisualFacingAngle, 0f);
+        }
+        else
+        {
+            remoteVisualFacingAngle = Mathf.SmoothDampAngle(
+                remoteVisualFacingAngle,
+                replicatedVisualFacingAngle.Value,
+                ref remoteVisualFacingVelocity,
+                visualFacingSmoothTime
+            );
+
+            modelFacingPivot.localRotation =
+                modelFacingBaseRotation * Quaternion.Euler(0f, remoteVisualFacingAngle, 0f);
+        }
+    }
+
+    private void PublishHeadLookPitch()
+    {
+        if (!IsOwner || !IsSpawned || Time.unscaledTime < nextHeadLookSyncTime)
+            return;
+
+        if (Mathf.Abs(replicatedHeadLookPitch.Value - pitch) >= 0.35f)
+            replicatedHeadLookPitch.Value = pitch;
+
+        nextHeadLookSyncTime = Time.unscaledTime + headLookSyncInterval;
+    }
+
+    private void UpdateHeadTilt()
+    {
+        if (headBone == null || maxHeadTiltAngle <= 0f || headTiltMultiplier <= 0f)
+            return;
+
+        float sourcePitch = IsOwner ? pitch : replicatedHeadLookPitch.Value;
+        float targetTilt = Mathf.Clamp(
+            sourcePitch * headTiltMultiplier,
+            -maxHeadTiltAngle,
+            maxHeadTiltAngle
+        );
+
+        headTiltAngle = Mathf.SmoothDampAngle(
+            headTiltAngle,
+            targetTilt,
+            ref headTiltVelocity,
+            headTiltSmoothTime
+        );
+
+        // Animator evaluates its pose before LateUpdate. Multiplying the
+        // current animated local rotation adds a small pitch without accumulating.
+        headBone.localRotation *= Quaternion.Euler(headTiltAngle, 0f, 0f);
     }
 
     private void InitializeReverseWalkPlayable()
@@ -950,26 +1081,29 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void LateUpdate()
     {
-        // Follow only head position with a small clamped offset and damping.
-        // Camera rotation remains independent from the animated head rotation.
-        if (!IsOwner || cameraPivot == null || headBone == null)
-            return;
+        // The camera follows head position only. Its rotation remains controlled
+        // by the player look input and is deliberately independent of head animation.
+        if (IsOwner && cameraPivot != null && headBone != null)
+        {
+            Vector3 desiredLocalPosition =
+                transform.InverseTransformPoint(headBone.position) + cameraHeadOffsetLocal;
 
-        Vector3 desiredLocalPosition =
-            transform.InverseTransformPoint(headBone.position) + cameraHeadOffsetLocal;
+            Vector3 headOffset = desiredLocalPosition - baseCameraPivotLocalPosition;
+            if (headOffset.sqrMagnitude > maxHeadCameraOffset * maxHeadCameraOffset)
+                headOffset = headOffset.normalized * maxHeadCameraOffset;
 
-        Vector3 headOffset = desiredLocalPosition - baseCameraPivotLocalPosition;
-        if (headOffset.sqrMagnitude > maxHeadCameraOffset * maxHeadCameraOffset)
-            headOffset = headOffset.normalized * maxHeadCameraOffset;
+            desiredLocalPosition = baseCameraPivotLocalPosition + headOffset;
 
-        desiredLocalPosition = baseCameraPivotLocalPosition + headOffset;
+            cameraPivot.localPosition = Vector3.SmoothDamp(
+                cameraPivot.localPosition,
+                desiredLocalPosition,
+                ref cameraPivotVelocity,
+                Mathf.Max(0.01f, cameraFollowSmoothTime)
+            );
+        }
 
-        cameraPivot.localPosition = Vector3.SmoothDamp(
-            cameraPivot.localPosition,
-            desiredLocalPosition,
-            ref cameraPivotVelocity,
-            Mathf.Max(0.01f, cameraFollowSmoothTime)
-        );
+        // Add the subtle head tilt after animation evaluation on every client.
+        UpdateHeadTilt();
     }
 
     private bool HasAnimatorParameter(
