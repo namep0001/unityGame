@@ -240,13 +240,58 @@ public class PlayerNetwork : NetworkBehaviour
 
         if (allowManualDanceSelection)
         {
-            if (DanceOnePressed()) SelectDance(1);
-            else if (DanceTwoPressed()) SelectDance(2);
-            else if (DanceThreePressed()) SelectDance(3);
+            if (DanceOnePressed() || GamepadDanceOnePressed()) SelectDance(1);
+            else if (DanceTwoPressed() || GamepadDanceTwoPressed()) SelectDance(2);
+            else if (DanceThreePressed() || GamepadDanceThreePressed()) SelectDance(3);
         }
 
-        if (InteractPressed()) TryInteract();
-        if (PunchPressed()) RequestPush();
+        if (InteractPressed() || GamepadInteractPressed()) TryInteract();
+        if (PunchPressed() || GamepadPunchPressed()) RequestPush();
+    }
+
+    private bool GamepadDanceOnePressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null && Gamepad.current.dpad.up.wasPressedThisFrame;
+#else
+        return false;
+#endif
+    }
+
+    private bool GamepadDanceTwoPressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null && Gamepad.current.dpad.right.wasPressedThisFrame;
+#else
+        return false;
+#endif
+    }
+
+    private bool GamepadDanceThreePressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null && Gamepad.current.dpad.down.wasPressedThisFrame;
+#else
+        return false;
+#endif
+    }
+
+    private bool GamepadInteractPressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null && Gamepad.current.buttonSouth.wasPressedThisFrame;
+#else
+        return false;
+#endif
+    }
+
+    private bool GamepadPunchPressed()
+    {
+#if ENABLE_INPUT_SYSTEM
+        return Gamepad.current != null && Gamepad.current.buttonEast.wasPressedThisFrame;
+#else
+        return false;
+#endif
     }
 
     private void HandleMovement()
@@ -255,10 +300,18 @@ public class PlayerNetwork : NetworkBehaviour
             return;
 
         Vector2 moveInput = ReadMovementInput();
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null && Gamepad.current.leftStick.ReadValue().sqrMagnitude > 0.01f)
+            moveInput = Gamepad.current.leftStick.ReadValue();
+#endif
         Vector3 inputDirection = transform.right * moveInput.x + transform.forward * moveInput.y;
         inputDirection = Vector3.ClampMagnitude(inputDirection, 1f);
 
         bool sprinting = SprintHeld();
+#if ENABLE_INPUT_SYSTEM
+        if (Gamepad.current != null && Gamepad.current.leftStickButton.isPressed)
+            sprinting = true;
+#endif
         float inputAmount = Mathf.Clamp01(inputDirection.magnitude);
         desiredMovementBlend = inputAmount * (sprinting ? 1f : 0.5f);
         PublishMovementAnimation();
@@ -402,6 +455,10 @@ public class PlayerNetwork : NetworkBehaviour
         if (hasDanceParameter)
             playerAnimator.SetInteger(danceIndexHash, danceIndex);
 
+        if (logAnimatorDiagnostics)
+            Debug.Log("[PlayerNetwork] Applied DanceIndex=" + danceIndex +
+                " to Animator '" + playerAnimator.name + "'.", playerAnimator);
+
         ApplyDanceActiveState();
     }
 
@@ -495,6 +552,22 @@ public class PlayerNetwork : NetworkBehaviour
             AnimatorControllerParameterType.Trigger,
             out interactTriggerHash
         );
+
+        if (logAnimatorDiagnostics)
+        {
+            Debug.Log(
+                "[PlayerNetwork] Animator diagnostics for '" + playerAnimator.name +
+                "' | Controller: " + (playerAnimator.runtimeAnimatorController != null
+                    ? playerAnimator.runtimeAnimatorController.name : "<MISSING>") +
+                " | Avatar: " + (playerAnimator.avatar != null
+                    ? playerAnimator.avatar.name : "<MISSING>") +
+                " | MoveSpeed: " + hasMovementSpeedParameter +
+                " | DanceIndex: " + hasDanceParameter +
+                " | DanceActive: " + hasDanceActiveParameter +
+                " | InLobby: " + hasLobbyParameter,
+                playerAnimator
+            );
+        }
     }
 
     private bool TryGetAnimatorParameter(
