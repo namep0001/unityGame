@@ -297,10 +297,23 @@ public class PlayerNetwork : NetworkBehaviour
             input.mouseLook = mouse.delta.ReadValue();
 
         Gamepad gamepad = Gamepad.current;
-        if (gamepad == null && Gamepad.all.Count > 0)
-            gamepad = Gamepad.all[0];
+        if (gamepad == null || !gamepad.added || !gamepad.enabled)
+        {
+            gamepad = null;
 
-        if (gamepad != null && gamepad.added && gamepad.enabled)
+            foreach (Gamepad connectedGamepad in Gamepad.all)
+            {
+                if (connectedGamepad != null &&
+                    connectedGamepad.added &&
+                    connectedGamepad.enabled)
+                {
+                    gamepad = connectedGamepad;
+                    break;
+                }
+            }
+        }
+
+        if (gamepad != null)
         {
             Vector2 leftStick = ApplyStickDeadzone(gamepad.leftStick.ReadValue(), 0.12f);
             if (leftStick.sqrMagnitude > input.move.sqrMagnitude)
