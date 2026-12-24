@@ -12,7 +12,6 @@ public sealed class PlayerFootGrounding : MonoBehaviour
     [SerializeField] private LayerMask groundLayers = ~0;
     [SerializeField, Min(0.01f)] private float rayStartHeight = 0.35f;
     [SerializeField, Min(0.05f)] private float rayLengthBelowFoot = 0.75f;
-    [Tooltip("Vertical clearance between the foot bone origin and the detected floor. Increase this slightly if other players see the shoe clipping into the ground. Start around 0.075 metres and adjust in small 0.005 metre steps.")]
     [Tooltip("Small visible clearance above the floor. Increase in 0.005 m steps if shoes still clip; decrease if the character appears to float.")]
     [SerializeField, Min(0f)] private float footSoleOffset = 0.09f;
 
