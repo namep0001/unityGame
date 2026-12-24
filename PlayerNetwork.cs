@@ -70,9 +70,9 @@ public class PlayerNetwork : NetworkBehaviour
 
     [Header("Head Look")]
     [Tooltip("Maximum additive head pitch used to make the character appear to look up or down.")]
-    [SerializeField, Range(0f, 20f)] private float maxHeadTiltAngle = 14f;
+    [SerializeField, Range(0f, 20f)] private float maxNeckTiltAngle = 14f;
     [Tooltip("Scales camera pitch before applying it to the neck. 0.45 gives a noticeable but restrained look-up/look-down gesture.")]
-    [SerializeField, Range(0f, 1f)] private float headTiltMultiplier = 0.45f;
+    [SerializeField, Range(0f, 1f)] private float neckTiltMultiplier = 0.45f;
     [SerializeField, Min(0.01f)] private float headTiltSmoothTime = 0.08f;
     [SerializeField, Min(0.01f)] private float headLookSyncInterval = 0.05f;
 
@@ -162,6 +162,7 @@ public class PlayerNetwork : NetworkBehaviour
     private float remoteVisualFacingVelocity;
     private float nextHeadLookSyncTime;
     private float nextControllerLookDiagnosticTime;
+    private float controllerLookDiagnosticEndTime;
     private float headTiltAngle;
     private float headTiltVelocity;
     private Transform modelFacingPivot;
@@ -218,7 +219,10 @@ public class PlayerNetwork : NetworkBehaviour
 
 #if ENABLE_INPUT_SYSTEM
         if (IsOwner)
+        {
+            controllerLookDiagnosticEndTime = Time.unscaledTime + 12f;
             LogConnectedControllerDevices();
+        }
 #endif
 
 #if !ENABLE_INPUT_SYSTEM
@@ -478,7 +482,9 @@ public class PlayerNetwork : NetworkBehaviour
         input.move = Vector2.ClampMagnitude(input.move, 1f);
 
 #if ENABLE_INPUT_SYSTEM
-        if (IsOwner && Time.unscaledTime >= nextControllerLookDiagnosticTime)
+        if (IsOwner &&
+            Time.unscaledTime <= controllerLookDiagnosticEndTime &&
+            Time.unscaledTime >= nextControllerLookDiagnosticTime)
         {
             nextControllerLookDiagnosticTime = Time.unscaledTime + 2f;
 
@@ -939,14 +945,14 @@ public class PlayerNetwork : NetworkBehaviour
     private void UpdateHeadTilt()
     {
         Transform tiltPivot = neckBone != null ? neckBone : headBone;
-        if (tiltPivot == null || maxHeadTiltAngle <= 0f || headTiltMultiplier <= 0f)
+        if (tiltPivot == null || maxNeckTiltAngle <= 0f || neckTiltMultiplier <= 0f)
             return;
 
         float sourcePitch = IsOwner ? pitch : replicatedHeadLookPitch.Value;
         float targetTilt = Mathf.Clamp(
-            sourcePitch * headTiltMultiplier,
-            -maxHeadTiltAngle,
-            maxHeadTiltAngle
+            sourcePitch * neckTiltMultiplier,
+            -maxNeckTiltAngle,
+            maxNeckTiltAngle
         );
 
         headTiltAngle = Mathf.SmoothDampAngle(
