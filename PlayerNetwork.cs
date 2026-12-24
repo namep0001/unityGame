@@ -60,8 +60,8 @@ public class PlayerNetwork : NetworkBehaviour
     [Tooltip("Maximum camera translation inherited from the animated head bone, in metres.")]
     [SerializeField, Min(0f)] private float maxHeadCameraOffset = 0.2f;
     [Header("Controller Look")]
-    [Tooltip("Right-stick camera rotation rate in degrees per second.")]
-    [SerializeField, Min(1f)] private float gamepadLookSensitivity = 360f;
+    [Tooltip("Right-stick camera rotation rate in degrees per second. Lower values produce slower camera turning.")]
+    [SerializeField, Range(30f, 360f)] private float rightStickLookRate = 180f;
     [SerializeField, Range(0f, 0.4f)] private float gamepadLookDeadzone = 0.08f;
 
     [Header("Directional Locomotion")]
@@ -765,14 +765,14 @@ public class PlayerNetwork : NetworkBehaviour
 
     private void HandleLook(Vector2 mouseDelta, Vector2 gamepadLook)
     {
-        gamepadLookSensitivity = Mathf.Max(1f, gamepadLookSensitivity);
+        rightStickLookRate = Mathf.Clamp(rightStickLookRate, 30f, 360f);
 
         yaw += mouseDelta.x * LookSensitivity;
         pitch -= mouseDelta.y * LookSensitivity;
 
         // Right stick is an angular rate, so unlike mouse delta it is scaled by frame time.
-        yaw += gamepadLook.x * gamepadLookSensitivity * Time.deltaTime;
-        pitch -= gamepadLook.y * gamepadLookSensitivity * Time.deltaTime;
+        yaw += gamepadLook.x * rightStickLookRate * Time.deltaTime;
+        pitch -= gamepadLook.y * rightStickLookRate * Time.deltaTime;
 
         yaw = ClampAngle(yaw, MinYaw, MaxYaw);
         pitch = ClampAngle(pitch, MinPitch, MaxPitch);
@@ -962,9 +962,14 @@ public class PlayerNetwork : NetworkBehaviour
             headTiltSmoothTime
         );
 
-        // Animator evaluates its pose before LateUpdate. Multiplying the
-        // current animated local rotation adds a small pitch without accumulating.
-        tiltPivot.localRotation *= Quaternion.Euler(headTiltAngle, 0f, 0f);
+        // Rotate around the model's right axis in world space. Humanoid rigs can
+        // use different local neck-bone axes, so local X may create a sideways tilt.
+        // Animator has already evaluated this frame, so this remains additive
+        // without accumulating from the previous frame.
+        Vector3 pitchAxis = playerAnimator != null
+            ? playerAnimator.transform.right
+            : transform.right;
+        tiltPivot.rotation = Quaternion.AngleAxis(headTiltAngle, pitchAxis) * tiltPivot.rotation;
     }
 
     private void InitializeReverseWalkPlayable()
