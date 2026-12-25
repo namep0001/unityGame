@@ -244,8 +244,16 @@ public class VivoxVoiceManager : MonoBehaviour
     public void SetParticipantMuted(PlayerNetwork player, bool muted)
     {
         VivoxParticipant participant = GetParticipant(player);
-        if (participant == null || participant.IsSelf)
+        if (participant == null)
             return;
+
+        // The local player's own row controls the microphone input. Remote rows
+        // use Vivox local mute, which only affects what this client hears.
+        if (participant.IsSelf)
+        {
+            SetMicrophoneMuted(muted);
+            return;
+        }
 
         if (muted)
             participant.MutePlayerLocally();
@@ -253,6 +261,20 @@ public class VivoxVoiceManager : MonoBehaviour
             participant.UnmutePlayerLocally();
 
         ParticipantsChanged?.Invoke();
+    }
+
+    public void SetMicrophoneMuted(bool muted)
+    {
+        if (!VivoxService.Instance.IsLoggedIn)
+            return;
+
+        if (muted)
+            VivoxService.Instance.MuteInputDevice();
+        else
+            VivoxService.Instance.UnmuteInputDevice();
+
+        ParticipantsChanged?.Invoke();
+        VoiceConnectionChanged?.Invoke();
     }
 
     public void SetParticipantVolume(PlayerNetwork player, float sliderValue)
@@ -274,7 +296,12 @@ public class VivoxVoiceManager : MonoBehaviour
     public bool IsParticipantMuted(PlayerNetwork player)
     {
         VivoxParticipant participant = GetParticipant(player);
-        return participant != null && participant.IsMuted;
+        if (participant == null)
+            return false;
+
+        return participant.IsSelf
+            ? IsInputDeviceMuted
+            : participant.IsMuted;
     }
 
     public bool IsParticipantSelf(PlayerNetwork player)
