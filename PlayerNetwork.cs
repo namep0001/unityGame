@@ -137,6 +137,27 @@ public class PlayerNetwork : NetworkBehaviour
             NetworkVariableWritePermission.Owner
         );
 
+    // Temporary lobby appearance: the server assigns a random color once and
+    // replicates the packed RGB value to every connected player.
+    private readonly NetworkVariable<uint> replicatedPlayerColor =
+        new NetworkVariable<uint>(
+            0u,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    // The server publishes the RTT it measures for each player so every client
+    // sees the same ping value in the scoreboard.
+    private readonly NetworkVariable<ushort> replicatedPingMilliseconds =
+        new NetworkVariable<ushort>(
+            ushort.MaxValue,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    private const float PingRefreshInterval = 0.5f;
+    private float nextPingRefreshTime;
+
     private CharacterController movementController;
     private Camera playerCamera;
     private AudioListener playerAudioListener;
@@ -209,6 +230,13 @@ public class PlayerNetwork : NetworkBehaviour
     public float MouseSensitivity => LookSensitivity;
     public string PlayerDisplayName => networkPlayerName.Value.ToString();
     public bool IsInLobby => lobbyState.Value;
+    public Color32 PlayerColor => UnpackPlayerColor(replicatedPlayerColor.Value);
+    public int PingMilliseconds =>
+        replicatedPingMilliseconds.Value == ushort.MaxValue
+            ? -1
+            : replicatedPingMilliseconds.Value;
+
+    public static event Action<PlayerNetwork> PlayerPresentationChanged;
 
     public override void OnNetworkSpawn()
     {
@@ -295,6 +323,11 @@ public class PlayerNetwork : NetworkBehaviour
         danceSelection.OnValueChanged += OnDanceSelectionChanged;
         networkPlayerName.OnValueChanged += OnPlayerNameChanged;
         lobbyState.OnValueChanged += OnLobbyStateChanged;
+        replicatedPlayerColor.OnValueChanged += OnPlayerColorChanged;
+        replicatedPingMilliseconds.OnValueChanged += OnPingChanged;
+
+        if (IsServer && replicatedPlayerColor.Value == 0u)
+            replicatedPlayerColor.Value = PackPlayerColor(CreateRandomPlayerColor());
 
         ApplyDanceSelection(danceSelection.Value);
         ApplyLobbyState(lobbyState.Value);
@@ -319,6 +352,9 @@ public class PlayerNetwork : NetworkBehaviour
     {
         if (IsOwner && isControlling)
             HandleOwnerInput();
+
+        if (IsServer && IsSpawned && Time.unscaledTime >= nextPingRefreshTime)
+            RefreshReplicatedPing();
 
         UpdateMovementAnimation();
         UpdateReverseWalkAnimation();
@@ -917,6 +953,7 @@ public class PlayerNetwork : NetworkBehaviour
         FixedString64Bytes newValue)
     {
         ApplyPlayerName(newValue.ToString());
+        PlayerPresentationChanged?.Invoke(this);
     }
 
     private void ApplyPlayerName(string value)
@@ -1676,6 +1713,83 @@ public class PlayerNetwork : NetworkBehaviour
         Cursor.visible = !isControlling;
     }
 
+    // Used by the held scoreboard overlay. This pauses player input and changes
+    // cursor state without disabling the camera or audio listener.
+    public void SetGameplayInputEnabled(bool enabled)
+    {
+        if (!IsOwner)
+            return;
+
+        isControlling = enabled;
+        Cursor.lockState = enabled
+            ? CursorLockMode.Locked
+            : CursorLockMode.None;
+        Cursor.visible = !enabled;
+    }
+
+    private void RefreshReplicatedPing()
+    {
+        nextPingRefreshTime = Time.unscaledTime + PingRefreshInterval;
+
+        NetworkManager manager = NetworkManager.Singleton;
+        if (manager == null || manager.NetworkConfig == null ||
+            manager.NetworkConfig.NetworkTransport == null)
+            return;
+
+        ulong rtt = manager.NetworkConfig.NetworkTransport.GetCurrentRtt(OwnerClientId);
+        ushort value = (ushort)Math.Min(rtt, (ulong)(ushort.MaxValue - 1));
+
+        if (replicatedPingMilliseconds.Value != value)
+            replicatedPingMilliseconds.Value = value;
+    }
+
+    private void OnPlayerColorChanged(uint previousValue, uint newValue)
+    {
+        PlayerPresentationChanged?.Invoke(this);
+    }
+
+    private void OnPingChanged(ushort previousValue, ushort newValue)
+    {
+        PlayerPresentationChanged?.Invoke(this);
+    }
+
+    private static Color32 CreateRandomPlayerColor()
+    {
+        Color color = Color.HSVToRGB(
+            UnityEngine.Random.value,
+            0.72f,
+            0.95f
+        );
+
+        return new Color32(
+            (byte)Mathf.RoundToInt(color.r * 255f),
+            (byte)Mathf.RoundToInt(color.g * 255f),
+            (byte)Mathf.RoundToInt(color.b * 255f),
+            255
+        );
+    }
+
+    private static uint PackPlayerColor(Color32 color)
+    {
+        return ((uint)color.r << 24) |
+               ((uint)color.g << 16) |
+               ((uint)color.b << 8) |
+               color.a;
+    }
+
+    private static Color32 UnpackPlayerColor(uint packedColor)
+    {
+        if (packedColor == 0u)
+            return Color.white;
+
+        return new Color32(
+            (byte)(packedColor >> 24),
+            (byte)(packedColor >> 16),
+            (byte)(packedColor >> 8),
+            (byte)packedColor
+        );
+    }
+
     public override void OnNetworkDespawn()
     {
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
@@ -1685,6 +1799,8 @@ public class PlayerNetwork : NetworkBehaviour
         hasReverseWalkPlayable = false;
         networkPlayerName.OnValueChanged -= OnPlayerNameChanged;
         lobbyState.OnValueChanged -= OnLobbyStateChanged;
+        replicatedPlayerColor.OnValueChanged -= OnPlayerColorChanged;
+        replicatedPingMilliseconds.OnValueChanged -= OnPingChanged;
 
         if (IsOwner)
         {
