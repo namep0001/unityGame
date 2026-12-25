@@ -28,6 +28,7 @@ public class VivoxVoiceManager : MonoBehaviour
     public string JoinedChannelName => joinedChannelName;
 
     private string joinedChannelName;
+    private int sessionGeneration;
     private Task initializationTask;
     private Task currentJoinTask;
     private readonly List<VivoxInputDevice> inputDevices = new List<VivoxInputDevice>();
@@ -120,20 +121,35 @@ public class VivoxVoiceManager : MonoBehaviour
         if (string.IsNullOrWhiteSpace(channelName))
             throw new ArgumentException("The match voice channel name is empty.", nameof(channelName));
 
+        int generation = sessionGeneration;
+
         if (currentJoinTask != null && !currentJoinTask.IsCompleted)
         {
             await currentJoinTask;
+
+            if (generation != sessionGeneration)
+                return;
+
             if (joinedChannelName == channelName)
                 return;
         }
 
-        currentJoinTask = JoinMatchVoiceInternalAsync(localPlayer, channelName);
+        if (generation != sessionGeneration || !localPlayer.IsSpawned)
+            return;
+
+        currentJoinTask = JoinMatchVoiceInternalAsync(localPlayer, channelName, generation);
         await currentJoinTask;
     }
 
-    private async Task JoinMatchVoiceInternalAsync(PlayerNetwork localPlayer, string channelName)
+    private async Task JoinMatchVoiceInternalAsync(
+        PlayerNetwork localPlayer,
+        string channelName,
+        int generation)
     {
         await EnsureVivoxReadyAsync(localPlayer.PlayerDisplayName);
+
+        if (generation != sessionGeneration || localPlayer == null || !localPlayer.IsSpawned)
+            return;
 
         // Unity Authentication PlayerId is also used as the Vivox participant PlayerId.
         localPlayer.SetVivoxPlayerId(AuthenticationService.Instance.PlayerId);
@@ -142,12 +158,28 @@ public class VivoxVoiceManager : MonoBehaviour
             return;
 
         if (!string.IsNullOrEmpty(joinedChannelName))
-            await LeaveMatchVoiceAsync();
+            await LeaveMatchVoiceCoreAsync();
+
+        if (generation != sessionGeneration || !localPlayer.IsSpawned)
+            return;
 
         await VivoxService.Instance.JoinGroupChannelAsync(
             channelName,
             ChatCapability.AudioOnly
         );
+
+        // A disconnect/abandon may have happened while JoinGroupChannelAsync was awaiting.
+        // Leave immediately instead of keeping a voice session after gameplay has ended.
+        if (generation != sessionGeneration || !localPlayer.IsSpawned)
+        {
+            if (VivoxService.Instance.IsLoggedIn &&
+                VivoxService.Instance.ActiveChannels.ContainsKey(channelName))
+            {
+                await VivoxService.Instance.LeaveChannelAsync(channelName);
+            }
+
+            return;
+        }
 
         joinedChannelName = channelName;
         RefreshInputDevices();
@@ -198,6 +230,13 @@ public class VivoxVoiceManager : MonoBehaviour
     }
 
     public async Task LeaveMatchVoiceAsync()
+    {
+        // Invalidates any initialization/join operation that is still in flight.
+        sessionGeneration++;
+        await LeaveMatchVoiceCoreAsync();
+    }
+
+    private async Task LeaveMatchVoiceCoreAsync()
     {
         string channelToLeave = joinedChannelName;
         if (string.IsNullOrEmpty(channelToLeave))
