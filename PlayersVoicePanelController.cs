@@ -657,8 +657,22 @@ public class PlayersVoicePanelController : MonoBehaviour
 
         try
         {
+            // Voice shutdown is best-effort. A Vivox network error must never
+            // prevent the player from leaving the gameplay session.
             if (voiceManager != null)
-                await voiceManager.LeaveMatchVoiceAsync();
+            {
+                try
+                {
+                    await voiceManager.LeaveMatchVoiceAsync();
+                }
+                catch (Exception voiceException)
+                {
+                    Debug.LogWarning(
+                        "[PlayersVoicePanel] Could not leave Vivox cleanly: " +
+                        voiceException.Message
+                    );
+                }
+            }
 
             // Only the manager currently owning a session performs a shutdown.
             if (directManager != null)
