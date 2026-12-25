@@ -936,19 +936,21 @@ public class PlayerNetwork : NetworkBehaviour
     // Temporary random colors can later be replaced by the color chosen in the lobby.
     public void SetPlayerColor(Color32 color)
     {
+        uint packedColor = PackPlayerColor(color);
+
         if (IsServer)
-            replicatedPlayerColor.Value = PackPlayerColor(color);
+            replicatedPlayerColor.Value = packedColor;
         else if (IsOwner)
-            SetPlayerColorServerRpc(color);
+            SetPlayerColorServerRpc(packedColor);
     }
 
     [ServerRpc]
-    private void SetPlayerColorServerRpc(Color32 color, ServerRpcParams rpcParams = default)
+    private void SetPlayerColorServerRpc(uint packedColor, ServerRpcParams rpcParams = default)
     {
         if (rpcParams.Receive.SenderClientId != OwnerClientId)
             return;
 
-        replicatedPlayerColor.Value = PackPlayerColor(color);
+        replicatedPlayerColor.Value = packedColor;
     }
 
     public void SelectDance(int danceIndex)
