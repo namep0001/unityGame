@@ -1,8 +1,8 @@
-
 using System;
+using System.Collections;
 using System.Threading.Tasks;
-using UnityEngine;
 
+using UnityEngine;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
 
@@ -13,97 +13,99 @@ using Unity.Services.Relay.Models;
 
 public class RelayNGOManager : MonoBehaviour
 {
-    [Header("Network Configuration")]
+    [Header("Network")]
     [SerializeField] private NetworkManager networkManager;
 
+    [Header("Player Limit")]
     [Range(2, 4)]
     [SerializeField] private int maxPlayers = 4;
 
-    [Header("Testing")]
-    [SerializeField] private string joinCodeForTesting;
+    [Header("Connection")]
+    [SerializeField] private float connectionTimeout = 20f;
 
     public string CurrentJoinCode { get; private set; }
+    public bool IsBusy { get; private set; }
+
+    public event Action<string> StatusChanged;
 
     private UnityTransport transport;
-    private bool isBusy;
+    private Coroutine connectionRoutine;
+    private bool isRelaySession;
 
     private void Awake()
     {
         if (networkManager == null)
+            networkManager = NetworkManager.Singleton;
+
+        if (networkManager == null)
             networkManager = FindObjectOfType<NetworkManager>();
 
-        if (networkManager != null)
-            transport = networkManager.GetComponent<UnityTransport>();
-
-        if (networkManager == null || transport == null)
+        if (networkManager == null)
         {
-            Debug.LogError(
-                "[Relay] NetworkManager or UnityTransport missing!"
-            );
+            Debug.LogError("[Relay] NetworkManager not found!", this);
+            return;
         }
+
+        transport = networkManager.GetComponent<UnityTransport>();
+
+        if (transport == null)
+        {
+            Debug.LogError("[Relay] UnityTransport not found!", this);
+            return;
+        }
+
+        // Keep this setting identical on host and clients.
+        networkManager.NetworkConfig.ConnectionApproval = true;
+
+        networkManager.OnClientConnectedCallback += OnClientConnected;
+        networkManager.OnClientDisconnectCallback += OnClientDisconnected;
     }
 
-    private void OnEnable()
+    private void OnDestroy()
     {
-        if (networkManager != null)
-        {
-            networkManager.OnClientConnectedCallback += OnClientConnected;
-            networkManager.OnClientDisconnectCallback += OnClientDisconnected;
-        }
+        if (networkManager == null)
+            return;
+
+        networkManager.OnClientConnectedCallback -= OnClientConnected;
+        networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
     }
 
-    private void OnDisable()
-    {
-        if (networkManager != null)
-        {
-            networkManager.OnClientConnectedCallback -= OnClientConnected;
-            networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
-        }
-    }
-
-    // Initialize Unity Services and authenticate the player.
-    private async Task InitializeServices()
+    private async Task InitializeServicesAsync()
     {
         if (UnityServices.State != ServicesInitializationState.Initialized)
-        {
             await UnityServices.InitializeAsync();
-        }
 
         if (!AuthenticationService.Instance.IsSignedIn)
-        {
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
-        }
 
-        Debug.Log("[Relay] Player authenticated: " +
+        Debug.Log("[Relay] Authenticated player: " +
                   AuthenticationService.Instance.PlayerId);
     }
 
-    // Create a Relay game and become the host.
-    public async void CreateGame()
+    // Create a Relay allocation and start the local player as host.
+    public async Task<bool> CreateGameAsync()
     {
         if (!CanStart())
-            return;
+            return false;
 
-        isBusy = true;
+        IsBusy = true;
+        CurrentJoinCode = null;
+        SetStatus("Initializing Unity Services...");
 
         try
         {
-            Debug.Log("[Relay] Initializing host...");
+            await InitializeServicesAsync();
 
-            await InitializeServices();
-
-            // Host is not included in maxConnections.
+            // Relay maxConnections excludes the host.
             int maxConnections = maxPlayers - 1;
 
+            SetStatus("Creating Relay allocation...");
+
             Allocation allocation =
-                await RelayService.Instance.CreateAllocationAsync(
-                    maxConnections
-                );
+                await RelayService.Instance.CreateAllocationAsync(maxConnections);
 
             CurrentJoinCode =
-                await RelayService.Instance.GetJoinCodeAsync(
-                    allocation.AllocationId
-                );
+                await RelayService.Instance.GetJoinCodeAsync(allocation.AllocationId);
 
             transport.SetHostRelayData(
                 allocation.RelayServer.IpV4,
@@ -114,54 +116,57 @@ public class RelayNGOManager : MonoBehaviour
                 isSecure: true
             );
 
-            if (!networkManager.StartHost())
-                throw new Exception("NGO failed to start host.");
+            networkManager.NetworkConfig.ConnectionApproval = true;
+            networkManager.ConnectionApprovalCallback = ApproveConnection;
 
-            Debug.Log("[Relay] HOST STARTED!");
-            Debug.Log("[Relay] JOIN CODE: " + CurrentJoinCode);
+            isRelaySession = true;
+
+            if (!networkManager.StartHost())
+                throw new Exception("NGO failed to start the Relay host.");
+
+            SetStatus("Relay host started. Share the Join Code.");
+            Debug.Log("[Relay] Host started. Join Code: " + CurrentJoinCode);
+
+            return true;
         }
         catch (Exception ex)
         {
-            Debug.LogError("[Relay] Host creation failed: " + ex);
+            isRelaySession = false;
+            CurrentJoinCode = null;
+
+            SetStatus("Relay host failed: " + ex.Message);
+            Debug.LogException(ex);
+
+            return false;
         }
         finally
         {
-            isBusy = false;
+            IsBusy = false;
         }
     }
 
-    // Join a game using its Relay join code.
-    public async void JoinGame(string joinCode)
-    {
-        await JoinGameAsync(joinCode);
-    }
-
-    // Convenient zero-argument method for Inspector UI buttons.
-    public async void JoinGameFromInspector()
-    {
-        await JoinGameAsync(joinCodeForTesting);
-    }
-
-    private async Task JoinGameAsync(string joinCode)
+    // Join an existing Relay allocation using its Join Code.
+    public async Task<bool> JoinGameAsync(string joinCode)
     {
         if (!CanStart())
-            return;
+            return false;
 
         if (string.IsNullOrWhiteSpace(joinCode))
         {
-            Debug.LogError("[Relay] Join code is empty!");
-            return;
+            SetStatus("Enter a Relay Join Code.");
+            return false;
         }
 
-        isBusy = true;
+        IsBusy = true;
+        SetStatus("Initializing Unity Services...");
 
         try
         {
+            await InitializeServicesAsync();
+
             joinCode = joinCode.Trim().ToUpperInvariant();
 
-            Debug.Log("[Relay] Joining game: " + joinCode);
-
-            await InitializeServices();
+            SetStatus("Requesting Relay connection...");
 
             JoinAllocation allocation =
                 await RelayService.Instance.JoinAllocationAsync(joinCode);
@@ -176,63 +181,180 @@ public class RelayNGOManager : MonoBehaviour
                 isSecure: true
             );
 
-            if (!networkManager.StartClient())
-                throw new Exception("NGO failed to start client.");
+            networkManager.NetworkConfig.ConnectionApproval = true;
+            isRelaySession = true;
 
-            Debug.Log("[Relay] Client connection started.");
+            if (!networkManager.StartClient())
+                throw new Exception("NGO failed to start the Relay client.");
+
+            SetStatus("Relay connection started. Connecting to host...");
+
+            if (connectionRoutine != null)
+                StopCoroutine(connectionRoutine);
+
+            connectionRoutine = StartCoroutine(WaitForConnection());
+
+            return true;
         }
         catch (Exception ex)
         {
-            Debug.LogError("[Relay] Join failed: " + ex);
+            isRelaySession = false;
+
+            SetStatus("Relay join failed: " + ex.Message);
+            Debug.LogException(ex);
+
+            return false;
         }
         finally
         {
-            isBusy = false;
+            IsBusy = false;
         }
     }
 
-    // Disconnect from the current game.
-    public void Disconnect()
+    private void ApproveConnection(
+        NetworkManager.ConnectionApprovalRequest request,
+        NetworkManager.ConnectionApprovalResponse response)
     {
-        if (networkManager != null && networkManager.IsListening)
+        int currentPlayers = networkManager.ConnectedClientsList.Count;
+        bool hasRoom = currentPlayers < maxPlayers;
+
+        response.Approved = hasRoom;
+        response.CreatePlayerObject = hasRoom;
+
+        Debug.Log(
+            "[Relay] Connection request: " +
+            (hasRoom ? "approved" : "rejected - room full")
+        );
+    }
+
+    private IEnumerator WaitForConnection()
+    {
+        float remaining = connectionTimeout;
+
+        while (remaining > 0f)
         {
-            networkManager.Shutdown();
-            Debug.Log("[Relay] Disconnected.");
+            if (networkManager == null || !networkManager.IsListening)
+            {
+                connectionRoutine = null;
+                yield break;
+            }
+
+            if (networkManager.IsConnectedClient)
+            {
+                connectionRoutine = null;
+                yield break;
+            }
+
+            remaining -= Time.unscaledDeltaTime;
+            yield return null;
         }
 
+        if (networkManager != null &&
+            networkManager.IsClient &&
+            !networkManager.IsConnectedClient)
+        {
+            networkManager.Shutdown();
+            isRelaySession = false;
+            SetStatus("Relay connection timed out. Check the Join Code and network.");
+        }
+
+        connectionRoutine = null;
+    }
+
+    private void OnClientConnected(ulong clientId)
+    {
+        if (!isRelaySession || networkManager == null)
+            return;
+
+        if (clientId == networkManager.LocalClientId)
+        {
+            if (connectionRoutine != null)
+            {
+                StopCoroutine(connectionRoutine);
+                connectionRoutine = null;
+            }
+
+            SetStatus(
+                networkManager.IsHost
+                    ? "Relay host ready. Waiting for players."
+                    : "Connected to Relay host."
+            );
+
+            return;
+        }
+
+        if (networkManager.IsServer)
+        {
+            int count = networkManager.ConnectedClientsList.Count;
+            SetStatus("Relay players connected: " + count + "/" + maxPlayers);
+        }
+    }
+
+    private void OnClientDisconnected(ulong clientId)
+    {
+        if (!isRelaySession || networkManager == null)
+            return;
+
+        if (!networkManager.IsServer &&
+            clientId == networkManager.LocalClientId)
+        {
+            SetStatus("Disconnected from Relay host.");
+            return;
+        }
+
+        if (networkManager.IsServer)
+        {
+            int count = networkManager.ConnectedClientsList.Count;
+            SetStatus("Relay player disconnected. Players: " + count + "/" + maxPlayers);
+        }
+    }
+
+    public void Disconnect()
+    {
+        if (!isRelaySession)
+            return;
+
+        isRelaySession = false;
         CurrentJoinCode = null;
+
+        if (connectionRoutine != null)
+        {
+            StopCoroutine(connectionRoutine);
+            connectionRoutine = null;
+        }
+
+        if (networkManager != null && networkManager.IsListening)
+            networkManager.Shutdown();
+
+        SetStatus("Relay connection closed.");
     }
 
     private bool CanStart()
     {
-        if (isBusy)
+        if (IsBusy)
         {
-            Debug.LogWarning("[Relay] Another connection operation is running.");
+            SetStatus("A Relay operation is already running.");
             return false;
         }
 
         if (networkManager == null || transport == null)
         {
-            Debug.LogError("[Relay] Missing networking components.");
+            SetStatus("NetworkManager or UnityTransport missing.");
             return false;
         }
 
         if (networkManager.IsListening)
         {
-            Debug.LogWarning("[Relay] Already connected or hosting.");
+            SetStatus("Already hosting or connected.");
             return false;
         }
 
         return true;
     }
 
-    private void OnClientConnected(ulong clientId)
+    private void SetStatus(string message)
     {
-        Debug.Log("[Relay] Player connected: " + clientId);
-    }
-
-    private void OnClientDisconnected(ulong clientId)
-    {
-        Debug.Log("[Relay] Player disconnected: " + clientId);
+        Debug.Log("[Relay] " + message);
+        StatusChanged?.Invoke(message);
     }
 }

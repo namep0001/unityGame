@@ -1,7 +1,7 @@
-
 using System;
 using System.Collections;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
 using UnityEngine;
@@ -21,10 +21,14 @@ public class DirectNGOManager : MonoBehaviour
     [Header("Connection")]
     [SerializeField] private float connectionTimeout = 15f;
 
-    private UnityTransport transport;
-    private Coroutine connectionRoutine;
+    public int Port => port;
+    public string LocalIPv4Address { get; private set; }
 
     public event Action<string> StatusChanged;
+
+    private UnityTransport transport;
+    private Coroutine connectionRoutine;
+    private bool isDirectSession;
 
     private void Awake()
     {
@@ -32,8 +36,11 @@ public class DirectNGOManager : MonoBehaviour
             networkManager = NetworkManager.Singleton;
 
         if (networkManager == null)
+            networkManager = FindObjectOfType<NetworkManager>();
+
+        if (networkManager == null)
         {
-            Debug.LogError("[Direct] NetworkManager not found!");
+            Debug.LogError("[Direct] NetworkManager not found!", this);
             return;
         }
 
@@ -41,129 +48,238 @@ public class DirectNGOManager : MonoBehaviour
 
         if (transport == null)
         {
-            Debug.LogError("[Direct] UnityTransport not found!");
+            Debug.LogError("[Direct] UnityTransport not found!", this);
             return;
         }
 
+        // Keep this setting identical on host and clients.
+        networkManager.NetworkConfig.ConnectionApproval = true;
+
         networkManager.OnClientConnectedCallback += OnClientConnected;
         networkManager.OnClientDisconnectCallback += OnClientDisconnected;
+
+        RefreshLocalIP();
     }
 
     private void OnDestroy()
     {
-        if (networkManager != null)
-        {
-            networkManager.OnClientConnectedCallback -= OnClientConnected;
-            networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
-        }
+        if (networkManager == null)
+            return;
+
+        networkManager.OnClientConnectedCallback -= OnClientConnected;
+        networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
     }
 
-    // HOST
-    public void StartDirectHost()
+    // Returns the active computer's private IPv4 address for LAN hosting.
+    public string GetLocalIPv4Address()
+    {
+        RefreshLocalIP();
+        return LocalIPv4Address;
+    }
+
+    private void RefreshLocalIP()
+    {
+        LocalIPv4Address = FindLocalIPv4Address();
+
+        if (string.IsNullOrEmpty(LocalIPv4Address))
+            LocalIPv4Address = "127.0.0.1";
+    }
+
+    private string FindLocalIPv4Address()
+    {
+        try
+        {
+            NetworkInterface[] interfaces =
+                NetworkInterface.GetAllNetworkInterfaces();
+
+            // Prefer Ethernet, then Wi-Fi, then another active adapter.
+            for (int priority = 0; priority < 3; priority++)
+            {
+                foreach (NetworkInterface nic in interfaces)
+                {
+                    if (nic.OperationalStatus != OperationalStatus.Up)
+                        continue;
+
+                    if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel ||
+                        IsVirtualOrVPNAdapter(nic))
+                    {
+                        continue;
+                    }
+
+                    int adapterPriority =
+                        nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet ? 0 :
+                        nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? 1 : 2;
+
+                    if (adapterPriority != priority)
+                        continue;
+
+                    foreach (UnicastIPAddressInformation info
+                        in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        IPAddress address = info.Address;
+
+                        if (address.AddressFamily != AddressFamily.InterNetwork)
+                            continue;
+
+                        if (IPAddress.IsLoopback(address))
+                            continue;
+
+                        if (IsPrivateIPv4(address))
+                            return address.ToString();
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Direct] LAN IP detection failed: " + ex.Message);
+        }
+
+        return null;
+    }
+
+    private bool IsVirtualOrVPNAdapter(NetworkInterface nic)
+    {
+        string description =
+            (nic.Name + " " + nic.Description).ToLowerInvariant();
+
+        string[] excludedTerms =
+        {
+            "virtual", "vpn", "wireguard", "wintun", "loopback",
+            "vmware", "virtualbox", "vbox", "hamachi", "tailscale",
+            "zerotier", "tap-windows", "docker", "wsl"
+        };
+
+        foreach (string term in excludedTerms)
+        {
+            if (description.Contains(term))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool IsPrivateIPv4(IPAddress address)
+    {
+        byte[] bytes = address.GetAddressBytes();
+
+        return bytes[0] == 10 ||
+               (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+               (bytes[0] == 192 && bytes[1] == 168);
+    }
+
+    // DIRECT HOST
+    public bool StartDirectHost()
     {
         if (!CanStart())
-            return;
+            return false;
 
         if (port < 1 || port > 65535)
         {
-            SetStatus("Invalid port!");
-            return;
+            SetStatus("Invalid host port. Use 1-65535.");
+            return false;
         }
 
         try
         {
-            // Listen on every network interface.
+            RefreshLocalIP();
+
+            // The host's local client connects to localhost.
+            // The server listens on all network interfaces for LAN clients.
             transport.SetConnectionData(
                 "127.0.0.1",
                 (ushort)port,
                 "0.0.0.0"
             );
 
-            // Enforce the maximum of four players.
             networkManager.NetworkConfig.ConnectionApproval = true;
             networkManager.ConnectionApprovalCallback = ApproveConnection;
 
+            isDirectSession = true;
+
             if (!networkManager.StartHost())
             {
-                SetStatus("Failed to start host.");
-                return;
+                isDirectSession = false;
+                SetStatus("Failed to start direct host.");
+                return false;
             }
 
-            SetStatus(
-                "Direct host started. Port: " + port
-            );
+            SetStatus("Direct host started. Waiting for players.");
+            Debug.Log("[Direct] LAN IP: " + LocalIPv4Address);
+            Debug.Log("[Direct] Listening on UDP port " + port);
 
-            Debug.Log("[Direct] Host listening on UDP " + port);
+            return true;
         }
         catch (Exception ex)
         {
-            SetStatus("Host error: " + ex.Message);
+            isDirectSession = false;
+            SetStatus("Direct host error: " + ex.Message);
             Debug.LogException(ex);
+            return false;
         }
     }
 
-    // CLIENT
-    public void JoinDirect(string hostAddress)
+    // DIRECT CLIENT
+    public bool JoinDirect(string hostAddress, int remotePort)
     {
         if (!CanStart())
-            return;
+            return false;
 
-        if (port < 1 || port > 65535)
+        if (remotePort < 1 || remotePort > 65535)
         {
-            SetStatus("Invalid port!");
-            return;
+            SetStatus("Invalid port. Use 1-65535.");
+            return false;
         }
 
-        hostAddress = hostAddress.Trim();
-
-        if (!IPAddress.TryParse(hostAddress, out IPAddress parsedAddress) ||
+        if (string.IsNullOrWhiteSpace(hostAddress) ||
+            !IPAddress.TryParse(hostAddress.Trim(), out IPAddress parsedAddress) ||
             parsedAddress.AddressFamily != AddressFamily.InterNetwork)
         {
-            SetStatus("Enter a valid IPv4 address!");
-            return;
+            SetStatus("Enter a valid IPv4 address.");
+            return false;
         }
 
         try
         {
-            // Connect directly to the host.
             transport.SetConnectionData(
                 parsedAddress.ToString(),
-                (ushort)port
+                (ushort)remotePort
             );
 
             networkManager.NetworkConfig.ConnectionApproval = true;
+            isDirectSession = true;
 
             if (!networkManager.StartClient())
             {
-                SetStatus("Failed to start client.");
-                return;
+                isDirectSession = false;
+                SetStatus("Failed to start direct client.");
+                return false;
             }
 
-            SetStatus(
-                "Connecting to " + hostAddress + ":" + port + "..."
-            );
+            SetStatus("Connecting to " + parsedAddress + ":" + remotePort + "...");
 
             if (connectionRoutine != null)
                 StopCoroutine(connectionRoutine);
 
-            connectionRoutine = StartCoroutine(
-                WaitForConnection()
-            );
+            connectionRoutine = StartCoroutine(WaitForConnection());
+            return true;
         }
         catch (Exception ex)
         {
-            SetStatus("Join error: " + ex.Message);
+            isDirectSession = false;
+            SetStatus("Direct join error: " + ex.Message);
             Debug.LogException(ex);
+            return false;
         }
     }
 
-    // PLAYER LIMIT
+    // Maximum four players, including the host.
     private void ApproveConnection(
         NetworkManager.ConnectionApprovalRequest request,
         NetworkManager.ConnectionApprovalResponse response)
     {
         int currentPlayers = networkManager.ConnectedClientsList.Count;
-
         bool hasRoom = currentPlayers < maxPlayers;
 
         response.Approved = hasRoom;
@@ -171,11 +287,10 @@ public class DirectNGOManager : MonoBehaviour
 
         Debug.Log(
             "[Direct] Connection request: " +
-            (hasRoom ? "Approved" : "Rejected - Room full")
+            (hasRoom ? "approved" : "rejected - room full")
         );
     }
 
-    // CONNECTION TIMEOUT
     private IEnumerator WaitForConnection()
     {
         float remaining = connectionTimeout;
@@ -183,10 +298,16 @@ public class DirectNGOManager : MonoBehaviour
         while (remaining > 0f)
         {
             if (networkManager == null || !networkManager.IsListening)
+            {
+                connectionRoutine = null;
                 yield break;
+            }
 
             if (networkManager.IsConnectedClient)
+            {
+                connectionRoutine = null;
                 yield break;
+            }
 
             remaining -= Time.unscaledDeltaTime;
             yield return null;
@@ -196,22 +317,17 @@ public class DirectNGOManager : MonoBehaviour
             networkManager.IsClient &&
             !networkManager.IsConnectedClient)
         {
-            Debug.LogWarning("[Direct] Connection timed out.");
-
             networkManager.Shutdown();
-
-            SetStatus(
-                "Connection timed out. Check host IP and firewall."
-            );
+            isDirectSession = false;
+            SetStatus("Connection timed out. Check host IP, port and firewall.");
         }
 
         connectionRoutine = null;
     }
 
-    // CONNECTION EVENTS
     private void OnClientConnected(ulong clientId)
     {
-        if (networkManager == null)
+        if (!isDirectSession || networkManager == null)
             return;
 
         if (clientId == networkManager.LocalClientId)
@@ -222,10 +338,11 @@ public class DirectNGOManager : MonoBehaviour
                 connectionRoutine = null;
             }
 
-            if (networkManager.IsHost)
-                SetStatus("Host ready! Waiting for players.");
-            else
-                SetStatus("Successfully connected to host!");
+            SetStatus(
+                networkManager.IsHost
+                    ? "Direct host ready. Waiting for players."
+                    : "Connected to direct host."
+            );
 
             return;
         }
@@ -233,63 +350,59 @@ public class DirectNGOManager : MonoBehaviour
         if (networkManager.IsServer)
         {
             int count = networkManager.ConnectedClientsList.Count;
-
-            SetStatus(
-                "Player connected: " + count + "/" + maxPlayers
-            );
+            SetStatus("Direct players connected: " + count + "/" + maxPlayers);
         }
     }
 
     private void OnClientDisconnected(ulong clientId)
     {
-        if (networkManager == null)
+        if (!isDirectSession || networkManager == null)
             return;
 
         if (!networkManager.IsServer &&
             clientId == networkManager.LocalClientId)
         {
-            SetStatus("Disconnected from host.");
+            SetStatus("Disconnected from direct host.");
             return;
         }
 
         if (networkManager.IsServer)
         {
             int count = networkManager.ConnectedClientsList.Count;
-
-            SetStatus(
-                "Player disconnected. Players: " +
-                count + "/" + maxPlayers
-            );
+            SetStatus("Player disconnected. Players: " + count + "/" + maxPlayers);
         }
     }
 
-    // DISCONNECT
     public void Disconnect()
     {
-        if (networkManager != null && networkManager.IsListening)
-        {
-            networkManager.Shutdown();
-            SetStatus("Disconnected.");
-        }
+        if (!isDirectSession)
+            return;
+
+        isDirectSession = false;
 
         if (connectionRoutine != null)
         {
             StopCoroutine(connectionRoutine);
             connectionRoutine = null;
         }
+
+        if (networkManager != null && networkManager.IsListening)
+            networkManager.Shutdown();
+
+        SetStatus("Direct connection closed.");
     }
 
     private bool CanStart()
     {
         if (networkManager == null || transport == null)
         {
-            SetStatus("Networking components missing!");
+            SetStatus("NetworkManager or UnityTransport missing.");
             return false;
         }
 
         if (networkManager.IsListening)
         {
-            SetStatus("Already hosting or connected!");
+            SetStatus("Already hosting or connected.");
             return false;
         }
 
