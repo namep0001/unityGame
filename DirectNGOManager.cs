@@ -588,6 +588,9 @@ public class DirectNGOManager : MonoBehaviour
         if (networkManager != null && networkManager.IsListening)
             networkManager.Shutdown();
 
+        if (wasHost)
+            PlayerNetwork.ResetServerMatchVoiceChannel();
+
         if (wasHost && IsUpnpMapped)
             _ = RemoveUpnpMappingAsync();
 
