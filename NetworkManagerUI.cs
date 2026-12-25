@@ -112,7 +112,7 @@ public class NetworkManagerUI : MonoBehaviour
     }
 
     // DIRECT PLAY: HOST
-    private void CreateDirectHost()
+    private async void CreateDirectHost()
     {
         if (directManager == null)
         {
@@ -120,32 +120,78 @@ public class NetworkManagerUI : MonoBehaviour
             return;
         }
 
-        RefreshDirectHostInfo();
+        if (directHostBtn != null)
+            directHostBtn.interactable = false;
 
-        bool started = directManager.StartDirectHost();
+        if (directHostIPText != null)
+            directHostIPText.text = "Detecting LAN IP, public IP and router forwarding...";
 
-        if (started)
+        SetStatus("Preparing Direct Internet hosting...");
+
+        try
+        {
+            bool started = await directManager.StartDirectHostAsync();
+
             RefreshDirectHostInfo();
+
+            if (!started)
+                SetStatus("Direct host could not start. Check the Console.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Direct host setup failed: " + ex.Message);
+            Debug.LogException(ex);
+            RefreshDirectHostInfo();
+        }
+        finally
+        {
+            if (directHostBtn != null)
+                directHostBtn.interactable = true;
+        }
     }
 
-    // Display the host's detected LAN IPv4 and configured UDP port.
+    // Display both the LAN address and the Internet endpoint for the host.
     private void RefreshDirectHostInfo()
     {
         if (directManager == null)
             return;
 
-        string ip = directManager.GetLocalIPv4Address();
+        string lanIP = directManager.GetLocalIPv4Address();
+        string publicIP = directManager.PublicIPv4Address;
 
         if (directHostIPText != null)
         {
+            string lanLine =
+                string.IsNullOrEmpty(lanIP) || lanIP == "127.0.0.1"
+                    ? "LAN IP: Not detected"
+                    : "LAN IP: " + lanIP;
+
+            string publicLine =
+                string.IsNullOrEmpty(publicIP)
+                    ? "Internet IP: Not detected"
+                    : "Internet IP: " + publicIP;
+
+            string mappingLine = directManager.IsUpnpMapped
+                ? "Router forwarding: UPnP enabled"
+                : "Router forwarding: Not confirmed (manual UDP forwarding may be required)";
+
             directHostIPText.text =
-                string.IsNullOrEmpty(ip) || ip == "127.0.0.1"
-                    ? "IP Address: LAN address not detected"
-                    : "IP Address: " + ip;
+                lanLine + "\n" +
+                publicLine + "\n" +
+                mappingLine;
         }
 
         if (directHostPortText != null)
-            directHostPortText.text = "Port: " + directManager.Port + " (UDP)";
+        {
+            directHostPortText.text =
+                "Port: " + directManager.PublicPort + " (UDP)";
+        }
+
+        if (directPortInput != null &&
+            string.IsNullOrWhiteSpace(directPortInput.text))
+        {
+            directPortInput.text = directManager.PublicPort.ToString();
+        }
     }
 
     // DIRECT PLAY: CLIENT
