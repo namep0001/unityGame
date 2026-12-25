@@ -390,8 +390,13 @@ public class RelayNGOManager : MonoBehaviour
             connectionRoutine = null;
         }
 
+        bool wasHost = networkManager != null && networkManager.IsServer;
+
         if (networkManager != null && networkManager.IsListening)
             networkManager.Shutdown();
+
+        if (wasHost)
+            PlayerNetwork.ResetServerMatchVoiceChannel();
 
         SetStatus("Relay connection closed.");
     }
