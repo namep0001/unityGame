@@ -1,10 +1,12 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 using UnityEngine;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
+using Unity.Networking.Transport;
 
 using Unity.Services.Core;
 using Unity.Services.Authentication;
@@ -54,7 +56,6 @@ public class RelayNGOManager : MonoBehaviour
             return;
         }
 
-        // Keep this setting identical on host and clients.
         networkManager.NetworkConfig.ConnectionApproval = true;
 
         networkManager.OnClientConnectedCallback += OnClientConnected;
@@ -107,13 +108,28 @@ public class RelayNGOManager : MonoBehaviour
             CurrentJoinCode =
                 await RelayService.Instance.GetJoinCodeAsync(allocation.AllocationId);
 
-            transport.SetHostRelayData(
+            bool isSecure;
+            NetworkEndPoint endpoint = GetEndpointForAllocation(
+                allocation.ServerEndpoints,
                 allocation.RelayServer.IpV4,
-                (ushort)allocation.RelayServer.Port,
+                allocation.RelayServer.Port,
+                out isSecure
+            );
+
+            string relayAddress = AddressFromEndpoint(endpoint);
+
+            transport.SetHostRelayData(
+                relayAddress,
+                endpoint.Port,
                 allocation.AllocationIdBytes,
                 allocation.Key,
                 allocation.ConnectionData,
-                isSecure: true
+                isSecure
+            );
+
+            Debug.Log(
+                "[Relay] Host endpoint: " + relayAddress + ":" +
+                endpoint.Port + " | Secure: " + isSecure
             );
 
             networkManager.NetworkConfig.ConnectionApproval = true;
@@ -171,14 +187,29 @@ public class RelayNGOManager : MonoBehaviour
             JoinAllocation allocation =
                 await RelayService.Instance.JoinAllocationAsync(joinCode);
 
-            transport.SetClientRelayData(
+            bool isSecure;
+            NetworkEndPoint endpoint = GetEndpointForAllocation(
+                allocation.ServerEndpoints,
                 allocation.RelayServer.IpV4,
-                (ushort)allocation.RelayServer.Port,
+                allocation.RelayServer.Port,
+                out isSecure
+            );
+
+            string relayAddress = AddressFromEndpoint(endpoint);
+
+            transport.SetClientRelayData(
+                relayAddress,
+                endpoint.Port,
                 allocation.AllocationIdBytes,
                 allocation.Key,
                 allocation.ConnectionData,
                 allocation.HostConnectionData,
-                isSecure: true
+                isSecure
+            );
+
+            Debug.Log(
+                "[Relay] Client endpoint: " + relayAddress + ":" +
+                endpoint.Port + " | Secure: " + isSecure
             );
 
             networkManager.NetworkConfig.ConnectionApproval = true;
@@ -187,7 +218,7 @@ public class RelayNGOManager : MonoBehaviour
             if (!networkManager.StartClient())
                 throw new Exception("NGO failed to start the Relay client.");
 
-            SetStatus("Relay connection started. Connecting to host...");
+            SetStatus("Relay transport started. Waiting for host connection...");
 
             if (connectionRoutine != null)
                 StopCoroutine(connectionRoutine);
@@ -209,6 +240,42 @@ public class RelayNGOManager : MonoBehaviour
         {
             IsBusy = false;
         }
+    }
+
+    // Select a secure UDP endpoint only when the installed transport build
+    // supports Managed Unity TLS. Otherwise use Relay's legacy UDP endpoint.
+    private NetworkEndPoint GetEndpointForAllocation(
+        List<RelayServerEndpoint> endpoints,
+        string fallbackIp,
+        int fallbackPort,
+        out bool isSecure)
+    {
+#if ENABLE_MANAGED_UNITYTLS
+        foreach (RelayServerEndpoint endpoint in endpoints)
+        {
+            if (endpoint.Secure &&
+                endpoint.Network == RelayServerEndpoint.NetworkOptions.Udp)
+            {
+                isSecure = true;
+                return NetworkEndPoint.Parse(
+                    endpoint.Host,
+                    (ushort)endpoint.Port
+                );
+            }
+        }
+#endif
+
+        isSecure = false;
+
+        return NetworkEndPoint.Parse(
+            fallbackIp,
+            (ushort)fallbackPort
+        );
+    }
+
+    private string AddressFromEndpoint(NetworkEndPoint endpoint)
+    {
+        return endpoint.Address.Split(':')[0];
     }
 
     private void ApproveConnection(
@@ -255,7 +322,7 @@ public class RelayNGOManager : MonoBehaviour
         {
             networkManager.Shutdown();
             isRelaySession = false;
-            SetStatus("Relay connection timed out. Check the Join Code and network.");
+            SetStatus("Relay connection timed out. Check UDP connectivity and the Join Code.");
         }
 
         connectionRoutine = null;
@@ -276,7 +343,7 @@ public class RelayNGOManager : MonoBehaviour
 
             SetStatus(
                 networkManager.IsHost
-                    ? "Relay host ready. Waiting for players."
+                    ? "Relay host connected. Waiting for players."
                     : "Connected to Relay host."
             );
 
