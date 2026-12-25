@@ -182,6 +182,7 @@ public class PlayerNetwork : NetworkBehaviour
     private Camera playerCamera;
     private AudioListener playerAudioListener;
 
+    private bool networkSpawnInitialized;
     private bool isControlling;
     private bool hasDanceParameter;
     private bool hasMovementSpeedParameter;
@@ -385,10 +386,12 @@ public class PlayerNetwork : NetworkBehaviour
 
             ToggleControl();
             LocalPlayerSpawned?.Invoke(this);
-
-            if (!string.IsNullOrEmpty(MatchVoiceChannelName))
-                LocalMatchVoiceChannelReady?.Invoke(this);
         }
+
+        networkSpawnInitialized = true;
+
+        if (IsOwner && !string.IsNullOrEmpty(MatchVoiceChannelName))
+            LocalMatchVoiceChannelReady?.Invoke(this);
     }
 
     private void Update()
@@ -1828,7 +1831,8 @@ public class PlayerNetwork : NetworkBehaviour
         FixedString128Bytes previousValue,
         FixedString128Bytes newValue)
     {
-        if (IsOwner && !string.IsNullOrEmpty(newValue.ToString()))
+        if (networkSpawnInitialized && IsOwner &&
+            !string.IsNullOrEmpty(newValue.ToString()))
             LocalMatchVoiceChannelReady?.Invoke(this);
     }
 
