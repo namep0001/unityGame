@@ -491,7 +491,7 @@ public class PlayersVoicePanelController : MonoBehaviour
 
             if (row.muteToggle != null)
             {
-                row.muteToggle.interactable = participantExists && !participantIsSelf;
+                row.muteToggle.interactable = participantExists;
 
                 bool muted = participantExists &&
                              voiceManager.IsParticipantMuted(player);
