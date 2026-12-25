@@ -94,6 +94,8 @@ public class DirectNGOManager : MonoBehaviour
                 upnpServiceType,
                 PublicPort
             ).GetAwaiter().GetResult();
+
+            IsUpnpMapped = false;
         }
         catch (Exception ex)
         {
@@ -304,6 +306,10 @@ public class DirectNGOManager : MonoBehaviour
                     (IsUpnpMapped ? " (UPnP mapped)." : " (manual forwarding may be required).")
                 );
             }
+            else if (IsUpnpMapped)
+            {
+                await RemoveUpnpMappingAsync();
+            }
 
             return started;
         }
@@ -316,7 +322,12 @@ public class DirectNGOManager : MonoBehaviour
             Debug.LogWarning("[Direct] " + InternetSetupStatus);
 
             // Do not block LAN hosting if Internet discovery fails.
-            return StartDirectHostInternal();
+            bool started = StartDirectHostInternal();
+
+            if (!started && IsUpnpMapped)
+                await RemoveUpnpMappingAsync();
+
+            return started;
         }
         finally
         {
