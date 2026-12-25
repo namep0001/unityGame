@@ -172,13 +172,14 @@ public class NetworkManagerUI : MonoBehaviour
                     : "Internet IP: " + publicIP;
 
             string mappingLine = directManager.IsUpnpMapped
-                ? "Router forwarding: UPnP enabled"
-                : "Router forwarding: Not confirmed (manual UDP forwarding may be required)";
+                ? "Router forwarding: UPnP mapping created"
+                : "Router forwarding: Not confirmed; manual UDP forwarding may be required";
 
             directHostIPText.text =
                 lanLine + "\n" +
                 publicLine + "\n" +
-                mappingLine;
+                mappingLine + "\n" +
+                directManager.InternetSetupStatus;
         }
 
         if (directHostPortText != null)
