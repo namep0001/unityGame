@@ -52,6 +52,7 @@ public class PlayersVoicePanelController : MonoBehaviour
     [SerializeField] private VivoxVoiceManager voiceManager;
     [SerializeField] private DirectNGOManager directManager;
     [SerializeField] private RelayNGOManager relayManager;
+    [SerializeField] private MainMenuUI mainMenuUI;
 
     private readonly List<PlayerNetwork> currentPlayers = new List<PlayerNetwork>();
     private readonly ulong[] boundOwnerIds = { ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue };
@@ -75,6 +76,9 @@ public class PlayersVoicePanelController : MonoBehaviour
 
         if (relayManager == null)
             relayManager = FindObjectOfType<RelayNGOManager>();
+
+        if (mainMenuUI == null)
+            mainMenuUI = FindObjectOfType<MainMenuUI>();
 
         if (playersVoicePanel != null)
             playersVoicePanel.SetActive(false);
@@ -664,6 +668,10 @@ public class PlayersVoicePanelController : MonoBehaviour
                 relayManager.Disconnect();
 
             CloseScoreboard(false);
+
+            if (mainMenuUI != null)
+                mainMenuUI.ShowMainMenu();
+
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
         }
