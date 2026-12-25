@@ -3,6 +3,7 @@ using System.Collections;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 
 using UnityEngine;
 using Unity.Netcode;
@@ -22,13 +23,21 @@ public class DirectNGOManager : MonoBehaviour
     [SerializeField] private float connectionTimeout = 15f;
 
     public int Port => port;
+    public int PublicPort { get; private set; }
     public string LocalIPv4Address { get; private set; }
+    public string PublicIPv4Address { get; private set; }
+    public string InternetSetupStatus { get; private set; }
+    public bool IsUpnpMapped { get; private set; }
 
     public event Action<string> StatusChanged;
 
     private UnityTransport transport;
     private Coroutine connectionRoutine;
     private bool isDirectSession;
+    private bool isPreparingHost;
+
+    private string upnpControlUrl;
+    private string upnpServiceType;
 
     private void Awake()
     {
@@ -52,22 +61,44 @@ public class DirectNGOManager : MonoBehaviour
             return;
         }
 
-        // Keep this setting identical on host and clients.
         networkManager.NetworkConfig.ConnectionApproval = true;
-
         networkManager.OnClientConnectedCallback += OnClientConnected;
         networkManager.OnClientDisconnectCallback += OnClientDisconnected;
 
+        PublicPort = port;
         RefreshLocalIP();
     }
 
     private void OnDestroy()
     {
-        if (networkManager == null)
+        if (networkManager != null)
+        {
+            networkManager.OnClientConnectedCallback -= OnClientConnected;
+            networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
+        }
+
+        if (IsUpnpMapped)
+            _ = RemoveUpnpMappingAsync();
+    }
+
+    private void OnApplicationQuit()
+    {
+        if (!IsUpnpMapped)
             return;
 
-        networkManager.OnClientConnectedCallback -= OnClientConnected;
-        networkManager.OnClientDisconnectCallback -= OnClientDisconnected;
+        try
+        {
+            // Best-effort cleanup before the process exits.
+            DirectInternetHelper.TryDeletePortMappingAsync(
+                upnpControlUrl,
+                upnpServiceType,
+                PublicPort
+            ).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Direct] UPnP cleanup failed: " + ex.Message);
+        }
     }
 
     // Returns the active computer's private IPv4 address for LAN hosting.
@@ -169,8 +200,163 @@ public class DirectNGOManager : MonoBehaviour
                (bytes[0] == 192 && bytes[1] == 168);
     }
 
-    // DIRECT HOST
+    // LAN HOST: starts immediately without router discovery.
     public bool StartDirectHost()
+    {
+        if (!CanStart())
+            return false;
+
+        PrepareHostNetworkData();
+        return StartDirectHostInternal();
+    }
+
+    // INTERNET HOST: discover public IP and try to open the UDP port on the router.
+    // The host still starts if UPnP is unavailable, so LAN play remains usable.
+    public async Task<bool> StartDirectHostAsync()
+    {
+        if (!CanStart())
+            return false;
+
+        if (isPreparingHost)
+        {
+            SetStatus("Internet host setup is already running.");
+            return false;
+        }
+
+        isPreparingHost = true;
+        PrepareHostNetworkData();
+
+        SetStatus("Checking public IP and router port forwarding...");
+
+        try
+        {
+            Task<string> publicIpTask =
+                DirectInternetHelper.DiscoverPublicIPv4Async();
+
+            Task<UpnpPortMappingResult> mappingTask =
+                DirectInternetHelper.TryCreatePortMappingAsync(
+                    LocalIPv4Address,
+                    port,
+                    port
+                );
+
+            await Task.WhenAll(publicIpTask, mappingTask);
+
+            PublicIPv4Address = publicIpTask.Result;
+
+            UpnpPortMappingResult mapping = mappingTask.Result;
+
+            IsUpnpMapped = mapping != null && mapping.Success;
+
+            if (IsUpnpMapped)
+            {
+                upnpControlUrl = mapping.ControlUrl;
+                upnpServiceType = mapping.ServiceType;
+                PublicPort = mapping.ExternalPort;
+
+                InternetSetupStatus = mapping.Message;
+
+                Debug.Log("[Direct] " + mapping.Message);
+
+                if (!string.IsNullOrEmpty(mapping.RouterWanAddress) &&
+                    !string.IsNullOrEmpty(PublicIPv4Address) &&
+                    !string.Equals(
+                        mapping.RouterWanAddress,
+                        PublicIPv4Address,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    InternetSetupStatus +=
+                        " Router WAN IP (" + mapping.RouterWanAddress +
+                        ") differs from STUN IP; double NAT or CGNAT may be present.";
+                }
+            }
+            else
+            {
+                PublicPort = port;
+                InternetSetupStatus = mapping != null
+                    ? mapping.Message
+                    : "UPnP mapping could not be attempted. Manual UDP port forwarding may be needed.";
+
+                Debug.LogWarning("[Direct] " + InternetSetupStatus);
+            }
+
+            if (string.IsNullOrEmpty(PublicIPv4Address))
+            {
+                InternetSetupStatus +=
+                    " Public IP discovery failed; check outbound UDP/STUN access.";
+            }
+            else if (IsSharedOrPrivateAddress(PublicIPv4Address))
+            {
+                InternetSetupStatus +=
+                    " The detected address is private/shared. CGNAT or upstream NAT is likely.";
+            }
+
+            bool started = StartDirectHostInternal();
+
+            if (started)
+            {
+                string publicAddress = string.IsNullOrEmpty(PublicIPv4Address)
+                    ? "unavailable"
+                    : PublicIPv4Address + ":" + PublicPort;
+
+                SetStatus(
+                    "Direct host ready. Internet endpoint: " + publicAddress +
+                    (IsUpnpMapped ? " (UPnP mapped)." : " (manual forwarding may be required).")
+                );
+            }
+
+            return started;
+        }
+        catch (Exception ex)
+        {
+            InternetSetupStatus =
+                "Automatic Internet setup failed: " + ex.Message +
+                " Manual UDP port forwarding may be needed.";
+
+            Debug.LogWarning("[Direct] " + InternetSetupStatus);
+
+            // Do not block LAN hosting if Internet discovery fails.
+            return StartDirectHostInternal();
+        }
+        finally
+        {
+            isPreparingHost = false;
+        }
+    }
+
+    private void PrepareHostNetworkData()
+    {
+        RefreshLocalIP();
+
+        PublicIPv4Address = null;
+        PublicPort = port;
+        InternetSetupStatus = "Internet endpoint has not been checked.";
+        IsUpnpMapped = false;
+        upnpControlUrl = null;
+        upnpServiceType = null;
+    }
+
+    private bool IsSharedOrPrivateAddress(string address)
+    {
+        if (!IPAddress.TryParse(address, out IPAddress parsed))
+            return true;
+
+        byte[] b = parsed.GetAddressBytes();
+
+        if (b.Length != 4)
+            return true;
+
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+               (b[0] == 192 && b[1] == 168) ||
+               (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
+               (b[0] == 169 && b[1] == 254) ||
+               b[0] == 127 ||
+               b[0] == 0 ||
+               b[0] >= 224;
+    }
+
+    private bool StartDirectHostInternal()
     {
         if (!CanStart())
             return false;
@@ -183,10 +369,8 @@ public class DirectNGOManager : MonoBehaviour
 
         try
         {
-            RefreshLocalIP();
-
             // The host's local client connects to localhost.
-            // The server listens on all network interfaces for LAN clients.
+            // The server listens on all interfaces for LAN and forwarded traffic.
             transport.SetConnectionData(
                 "127.0.0.1",
                 (ushort)port,
@@ -207,7 +391,9 @@ public class DirectNGOManager : MonoBehaviour
 
             SetStatus("Direct host started. Waiting for players.");
             Debug.Log("[Direct] LAN IP: " + LocalIPv4Address);
-            Debug.Log("[Direct] Listening on UDP port " + port);
+            Debug.Log("[Direct] Public IP: " + PublicIPv4Address);
+            Debug.Log("[Direct] Internal UDP port: " + port);
+            Debug.Log("[Direct] External UDP port: " + PublicPort);
 
             return true;
         }
@@ -319,7 +505,7 @@ public class DirectNGOManager : MonoBehaviour
         {
             networkManager.Shutdown();
             isDirectSession = false;
-            SetStatus("Connection timed out. Check host IP, port and firewall.");
+            SetStatus("Connection timed out. Check host IP, public port and firewall.");
         }
 
         connectionRoutine = null;
@@ -378,6 +564,8 @@ public class DirectNGOManager : MonoBehaviour
         if (!isDirectSession)
             return;
 
+        bool wasHost = networkManager != null && networkManager.IsServer;
+
         isDirectSession = false;
 
         if (connectionRoutine != null)
@@ -389,7 +577,33 @@ public class DirectNGOManager : MonoBehaviour
         if (networkManager != null && networkManager.IsListening)
             networkManager.Shutdown();
 
+        if (wasHost && IsUpnpMapped)
+            _ = RemoveUpnpMappingAsync();
+
         SetStatus("Direct connection closed.");
+    }
+
+    private async Task RemoveUpnpMappingAsync()
+    {
+        if (!IsUpnpMapped)
+            return;
+
+        IsUpnpMapped = false;
+
+        try
+        {
+            await DirectInternetHelper.TryDeletePortMappingAsync(
+                upnpControlUrl,
+                upnpServiceType,
+                PublicPort
+            );
+
+            Debug.Log("[Direct] Requested UPnP port mapping removal.");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Direct] UPnP mapping cleanup failed: " + ex.Message);
+        }
     }
 
     private bool CanStart()
@@ -397,6 +611,12 @@ public class DirectNGOManager : MonoBehaviour
         if (networkManager == null || transport == null)
         {
             SetStatus("NetworkManager or UnityTransport missing.");
+            return false;
+        }
+
+        if (isPreparingHost)
+        {
+            SetStatus("Internet host setup is still running.");
             return false;
         }
 
