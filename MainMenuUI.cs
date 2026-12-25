@@ -3,12 +3,10 @@ using UnityEngine.UI;
 
 public class MainMenuUI : MonoBehaviour
 {
-    [Header("Main Menu")]
-    [SerializeField] private Canvas mainMenuCanvas;
-
-    [Header("Other Screens")]
-    [SerializeField] private Canvas networkManagerUICanvas;
-    [SerializeField] private Canvas creditsCanvas;
+    [Header("Panels")]
+    [SerializeField] private GameObject mainMenuPanel;
+    [SerializeField] private GameObject networkManagerUIPanel;
+    [SerializeField] private GameObject creditsPanel;
 
     [Header("Main Menu Buttons")]
     [SerializeField] private Button playButton;
@@ -57,27 +55,27 @@ public class MainMenuUI : MonoBehaviour
             creditsBackButton.onClick.RemoveListener(BackToMainMenu);
     }
 
-    // PLAY: hide the main menu and show the multiplayer UI.
+    // PLAY: hide the main menu panel and show the multiplayer panel.
     public void OpenMultiplayer()
     {
-        SetScreens(
+        SetPanels(
             mainMenuVisible: false,
             multiplayerVisible: true,
             creditsVisible: false
         );
     }
 
-    // CREDITS: hide the main menu and show the credits screen.
+    // CREDITS: hide the main menu panel and show the credits panel.
     public void OpenCredits()
     {
-        SetScreens(
+        SetPanels(
             mainMenuVisible: false,
             multiplayerVisible: false,
             creditsVisible: true
         );
     }
 
-    // BACK: return from either secondary screen to the main menu.
+    // Both Back buttons return to the main menu.
     public void BackToMainMenu()
     {
         ShowMainMenu();
@@ -85,32 +83,30 @@ public class MainMenuUI : MonoBehaviour
 
     public void ShowMainMenu()
     {
-        SetScreens(
+        SetPanels(
             mainMenuVisible: true,
             multiplayerVisible: false,
             creditsVisible: false
         );
     }
 
-    private void SetScreens(
+    private void SetPanels(
         bool mainMenuVisible,
         bool multiplayerVisible,
         bool creditsVisible)
     {
-        SetCanvasVisible(mainMenuCanvas, mainMenuVisible);
-        SetCanvasVisible(networkManagerUICanvas, multiplayerVisible);
-        SetCanvasVisible(creditsCanvas, creditsVisible);
+        SetPanelVisible(mainMenuPanel, mainMenuVisible);
+        SetPanelVisible(networkManagerUIPanel, multiplayerVisible);
+        SetPanelVisible(creditsPanel, creditsVisible);
     }
 
-    private void SetCanvasVisible(Canvas targetCanvas, bool visible)
+    private void SetPanelVisible(GameObject panel, bool visible)
     {
-        if (targetCanvas != null)
-        {
-            targetCanvas.gameObject.SetActive(visible);
-        }
+        if (panel != null)
+            panel.SetActive(visible);
     }
 
-    // EXIT: quit the build, or stop Play Mode when running in the Editor.
+    // Quit the build, or stop Play Mode when running in the Unity Editor.
     public void ExitGame()
     {
         Debug.Log("[Main Menu] Exit requested.");
