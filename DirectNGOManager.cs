@@ -358,7 +358,7 @@ public class DirectNGOManager : MonoBehaviour
 
     private bool StartDirectHostInternal()
     {
-        if (!CanStart())
+        if (!CanStart(allowPreparingHost: true))
             return false;
 
         if (port < 1 || port > 65535)
@@ -606,7 +606,7 @@ public class DirectNGOManager : MonoBehaviour
         }
     }
 
-    private bool CanStart()
+    private bool CanStart(bool allowPreparingHost = false)
     {
         if (networkManager == null || transport == null)
         {
@@ -614,7 +614,7 @@ public class DirectNGOManager : MonoBehaviour
             return false;
         }
 
-        if (isPreparingHost)
+        if (isPreparingHost && !allowPreparingHost)
         {
             SetStatus("Internet host setup is still running.");
             return false;
