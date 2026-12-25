@@ -146,6 +146,26 @@ public class PlayerNetwork : NetworkBehaviour
             NetworkVariableWritePermission.Server
         );
 
+    // Shared channel identifier. The host generates it once for the match and
+    // publishes the same value through every player's NetworkObject.
+    private readonly NetworkVariable<FixedString128Bytes> matchVoiceChannelName =
+        new NetworkVariable<FixedString128Bytes>(
+            default,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Server
+        );
+
+    // Unity Authentication PlayerId is also the Vivox participant PlayerId.
+    // The player owner publishes it so the local UI can match NGO rows to Vivox.
+    private readonly NetworkVariable<FixedString64Bytes> networkVivoxPlayerId =
+        new NetworkVariable<FixedString64Bytes>(
+            default,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner
+        );
+
+    private static string serverMatchVoiceChannelName;
+
     // The server publishes the RTT it measures for each player so every client
     // sees the same ping value in the scoreboard.
     private readonly NetworkVariable<ushort> replicatedPingMilliseconds =
@@ -235,8 +255,17 @@ public class PlayerNetwork : NetworkBehaviour
         replicatedPingMilliseconds.Value == ushort.MaxValue
             ? -1
             : replicatedPingMilliseconds.Value;
+    public string MatchVoiceChannelName => matchVoiceChannelName.Value.ToString();
+    public string VivoxPlayerId => networkVivoxPlayerId.Value.ToString();
+    public bool IsHostPlayer => OwnerClientId == NetworkManager.ServerClientId;
 
     public static event Action<PlayerNetwork> PlayerPresentationChanged;
+    public static event Action<PlayerNetwork> LocalMatchVoiceChannelReady;
+
+    public static void ResetServerMatchVoiceChannel()
+    {
+        serverMatchVoiceChannelName = null;
+    }
 
     public override void OnNetworkSpawn()
     {
@@ -325,9 +354,20 @@ public class PlayerNetwork : NetworkBehaviour
         lobbyState.OnValueChanged += OnLobbyStateChanged;
         replicatedPlayerColor.OnValueChanged += OnPlayerColorChanged;
         replicatedPingMilliseconds.OnValueChanged += OnPingChanged;
+        matchVoiceChannelName.OnValueChanged += OnMatchVoiceChannelChanged;
+        networkVivoxPlayerId.OnValueChanged += OnVivoxPlayerIdChanged;
 
-        if (IsServer && replicatedPlayerColor.Value == 0u)
-            replicatedPlayerColor.Value = PackPlayerColor(CreateRandomPlayerColor());
+        if (IsServer)
+        {
+            if (replicatedPlayerColor.Value == 0u)
+                replicatedPlayerColor.Value = PackPlayerColor(CreateRandomPlayerColor());
+
+            if (string.IsNullOrEmpty(serverMatchVoiceChannelName))
+                serverMatchVoiceChannelName = "dance-match-" + Guid.NewGuid().ToString("N");
+
+            matchVoiceChannelName.Value =
+                new FixedString128Bytes(serverMatchVoiceChannelName);
+        }
 
         ApplyDanceSelection(danceSelection.Value);
         ApplyLobbyState(lobbyState.Value);
@@ -345,6 +385,9 @@ public class PlayerNetwork : NetworkBehaviour
 
             ToggleControl();
             LocalPlayerSpawned?.Invoke(this);
+
+            if (!string.IsNullOrEmpty(MatchVoiceChannelName))
+                LocalMatchVoiceChannelReady?.Invoke(this);
         }
     }
 
@@ -875,6 +918,34 @@ public class PlayerNetwork : NetworkBehaviour
             safeName = safeName.Substring(0, 16);
 
         networkPlayerName.Value = new FixedString64Bytes(safeName);
+        PlayerPresentationChanged?.Invoke(this);
+    }
+
+    public void SetVivoxPlayerId(string playerId)
+    {
+        if (!IsOwner || string.IsNullOrWhiteSpace(playerId))
+            return;
+
+        networkVivoxPlayerId.Value = new FixedString64Bytes(playerId);
+        PlayerPresentationChanged?.Invoke(this);
+    }
+
+    // Temporary random colors can later be replaced by the color chosen in the lobby.
+    public void SetPlayerColor(Color32 color)
+    {
+        if (IsServer)
+            replicatedPlayerColor.Value = PackPlayerColor(color);
+        else if (IsOwner)
+            SetPlayerColorServerRpc(color);
+    }
+
+    [ServerRpc]
+    private void SetPlayerColorServerRpc(Color32 color, ServerRpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId)
+            return;
+
+        replicatedPlayerColor.Value = PackPlayerColor(color);
     }
 
     public void SelectDance(int danceIndex)
@@ -1753,6 +1824,21 @@ public class PlayerNetwork : NetworkBehaviour
         PlayerPresentationChanged?.Invoke(this);
     }
 
+    private void OnMatchVoiceChannelChanged(
+        FixedString128Bytes previousValue,
+        FixedString128Bytes newValue)
+    {
+        if (IsOwner && !string.IsNullOrEmpty(newValue.ToString()))
+            LocalMatchVoiceChannelReady?.Invoke(this);
+    }
+
+    private void OnVivoxPlayerIdChanged(
+        FixedString64Bytes previousValue,
+        FixedString64Bytes newValue)
+    {
+        PlayerPresentationChanged?.Invoke(this);
+    }
+
     private static Color32 CreateRandomPlayerColor()
     {
         Color color = Color.HSVToRGB(
@@ -1801,6 +1887,8 @@ public class PlayerNetwork : NetworkBehaviour
         lobbyState.OnValueChanged -= OnLobbyStateChanged;
         replicatedPlayerColor.OnValueChanged -= OnPlayerColorChanged;
         replicatedPingMilliseconds.OnValueChanged -= OnPingChanged;
+        matchVoiceChannelName.OnValueChanged -= OnMatchVoiceChannelChanged;
+        networkVivoxPlayerId.OnValueChanged -= OnVivoxPlayerIdChanged;
 
         if (IsOwner)
         {
