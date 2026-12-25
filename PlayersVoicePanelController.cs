@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 #if ENABLE_INPUT_SYSTEM
@@ -55,6 +56,9 @@ public class PlayersVoicePanelController : MonoBehaviour
     private readonly ulong[] boundOwnerIds = { ulong.MaxValue, ulong.MaxValue, ulong.MaxValue, ulong.MaxValue };
     private readonly string[] boundVivoxIds = new string[4];
 
+    private readonly UnityAction<bool>[] muteToggleListeners = new UnityAction<bool>[4];
+    private readonly UnityAction<float>[] volumeSliderListeners = new UnityAction<float>[3];
+
     private PlayerNetwork localPlayer;
     private bool scoreboardVisible;
     private bool abandonRequestRunning;
@@ -86,9 +90,13 @@ public class PlayersVoicePanelController : MonoBehaviour
                 ConfigureSlider(otherPlayerVolumeSliders[i]);
                 int rowIndex = i + 1;
                 if (otherPlayerVolumeSliders[i] != null)
+                {
+                    volumeSliderListeners[i] =
+                        value => OnOtherPlayerVolumeChanged(rowIndex, value);
                     otherPlayerVolumeSliders[i].onValueChanged.AddListener(
-                        value => OnOtherPlayerVolumeChanged(rowIndex, value)
+                        volumeSliderListeners[i]
                     );
+                }
             }
         }
 
@@ -100,8 +108,9 @@ public class PlayersVoicePanelController : MonoBehaviour
                     continue;
 
                 int rowIndex = i;
+                muteToggleListeners[i] = muted => OnPlayerMuteChanged(rowIndex, muted);
                 playerRows[i].muteToggle.onValueChanged.AddListener(
-                    muted => OnPlayerMuteChanged(rowIndex, muted)
+                    muteToggleListeners[i]
                 );
             }
         }
@@ -152,7 +161,7 @@ public class PlayersVoicePanelController : MonoBehaviour
         }
 
         if (scoreboardVisible)
-            CloseScoreboard(false);
+            CloseScoreboard(localPlayer != null && localPlayer.IsSpawned);
     }
 
     private void OnDestroy()
@@ -176,11 +185,13 @@ public class PlayersVoicePanelController : MonoBehaviour
         {
             for (int i = 0; i < otherPlayerVolumeSliders.Length; i++)
             {
-                int rowIndex = i + 1;
-                if (otherPlayerVolumeSliders[i] != null)
+                if (otherPlayerVolumeSliders[i] != null &&
+                    volumeSliderListeners[i] != null)
+                {
                     otherPlayerVolumeSliders[i].onValueChanged.RemoveListener(
-                        value => OnOtherPlayerVolumeChanged(rowIndex, value)
+                        volumeSliderListeners[i]
                     );
+                }
             }
         }
 
@@ -191,10 +202,10 @@ public class PlayersVoicePanelController : MonoBehaviour
                 if (playerRows[i] == null || playerRows[i].muteToggle == null)
                     continue;
 
-                int rowIndex = i;
-                playerRows[i].muteToggle.onValueChanged.RemoveListener(
-                    muted => OnPlayerMuteChanged(rowIndex, muted)
-                );
+                if (muteToggleListeners[i] != null)
+                    playerRows[i].muteToggle.onValueChanged.RemoveListener(
+                        muteToggleListeners[i]
+                    );
             }
         }
     }
