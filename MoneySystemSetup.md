@@ -35,16 +35,19 @@ Unity imports the FBX and PNGs automatically. The Resources names above are used
 
 The curved FBX's existing mesh topology is retained. The bill visual makes one dynamic mesh copy per pooled visual and updates its vertices at 25 Hz only while the bill is airborne. Its imported front/back UV mapping and texture atlas are preserved. The renderer is configured to render both sides.
 
-## 2. Add the manager to the existing networked MusicManager object
+## 2. Add the manager to a networked scene object
+
+Recommended setup:
 
 1. Find the scene GameObject that already contains `NetworkObject` and `MusicManager`.
 2. Add `MoneyWorldManager` to that same GameObject.
-3. Do not add a second NetworkObject for MoneyWorldManager.
-4. Keep that object configured exactly as the existing MusicManager network object is configured.
+3. Do not add a second NetworkObject to that GameObject.
 
-This is important because MoneyWorldManager owns a NetworkList and must spawn as a NetworkBehaviour on a network-spawned object. Attaching it to the existing MusicManager NetworkObject means you do not need a separate money prefab or a new NetworkPrefab registration.
+A separate active scene GameObject named `MoneyWorldManager` is also supported. It must have its own `NetworkObject` (added automatically by the script's RequireComponent attribute), must be present in the networked scene on every peer, and its **Music Manager** Inspector field must reference the scene's MusicManager. Do not create a runtime object with an unspawned NetworkObject and expect its NetworkList to replicate.
 
-If MusicManager is on a runtime-spawned prefab rather than a scene NetworkObject, add MoneyWorldManager to that prefab and keep the prefab registered through your existing NGO setup.
+The manager owns a NetworkList and must be attached to a network-spawned NetworkObject. It does not need its own registered network prefab when it is an in-scene placed NetworkObject.
+
+The NetworkList is initialized in `Awake`, not in a field initializer. This is required because NGO's NetworkList internally allocates NativeLists and Unity rejects that allocation in a MonoBehaviour constructor.
 
 ## 3. Assign the model and textures
 
