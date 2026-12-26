@@ -234,6 +234,16 @@ public class VivoxVoiceManager : MonoBehaviour
 
     private async Task InitializeAndLoginAsync(string displayName)
     {
+        if (!VivoxRuntimeCredentials.IsConfigured)
+        {
+            throw new InvalidOperationException(
+                "Vivox runtime credentials are missing. Fill in Server, Domain, and " +
+                "Issuer in VivoxRuntimeCredentials.cs. This project uses Unity " +
+                "Authentication for Vivox access-token generation, so the signing key " +
+                "is not required in the client."
+            );
+        }
+
         Debug.Log("[Vivox] Unity project ID: " +
                   (string.IsNullOrEmpty(Application.cloudProjectId)
                       ? "<EMPTY>"
@@ -242,8 +252,9 @@ public class VivoxVoiceManager : MonoBehaviour
         if (string.IsNullOrEmpty(Application.cloudProjectId))
         {
             throw new InvalidOperationException(
-                "This Unity project has no Cloud Project ID. Link the project in " +
-                "Edit > Project Settings > Services before using Vivox."
+                "This build has no Unity Cloud Project ID. Manual Vivox credentials " +
+                "remove the need for Editor Services credential sync, but Unity " +
+                "Authentication still needs this project's Cloud Project ID."
             );
         }
 
@@ -266,8 +277,9 @@ public class VivoxVoiceManager : MonoBehaviour
         {
             throw new InvalidOperationException(
                 "VivoxService.Instance is null after Unity Services initialization. " +
-                "Confirm Vivox is enabled for this Dashboard project and its credentials " +
-                "are populated under Edit > Project Settings > Services > Vivox."
+                "Confirm Server, Domain, and Issuer are correct in " +
+                "VivoxRuntimeCredentials.cs and that Vivox is enabled for the matching " +
+                "Unity Dashboard project."
             );
         }
 

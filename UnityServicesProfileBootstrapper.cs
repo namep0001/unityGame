@@ -2,17 +2,19 @@ using System;
 using System.Threading.Tasks;
 using Unity.Services.Authentication;
 using Unity.Services.Core;
+using Unity.Services.Vivox;
 using UnityEngine;
 
 /// <summary>
-/// Initializes Unity Services with an isolated Authentication profile.
-/// This allows several local game processes to represent different players
-/// during multiplayer testing instead of sharing the default PlayerPrefs profile.
+/// Initializes Unity Services with an isolated Authentication profile and
+/// supplies the manually configured Vivox credentials before any service
+/// (including Relay) can initialize Unity Services.
 /// </summary>
 public static class UnityServicesProfileBootstrapper
 {
     private static Task initializationTask;
     private static string activeProfileName;
+    private static bool vivoxCredentialsIncludedAtInitialization;
 
     public static string ActiveProfileName
     {
@@ -28,7 +30,22 @@ public static class UnityServicesProfileBootstrapper
     public static Task InitializeAsync()
     {
         if (UnityServices.State == ServicesInitializationState.Initialized)
+        {
+            // InitializationOptions cannot be changed after Unity Services starts.
+            // Fail explicitly instead of silently running Vivox without the
+            // manually supplied credentials.
+            if (VivoxRuntimeCredentials.IsConfigured &&
+                !vivoxCredentialsIncludedAtInitialization)
+            {
+                throw new InvalidOperationException(
+                    "Unity Services was initialized before the manual Vivox credentials " +
+                    "were applied. Make sure this bootstrapper is the first code that " +
+                    "initializes Unity Services."
+                );
+            }
+
             return Task.CompletedTask;
+        }
 
         if (initializationTask == null ||
             initializationTask.IsFaulted ||
@@ -43,15 +60,58 @@ public static class UnityServicesProfileBootstrapper
     private static async Task InitializeInternalAsync()
     {
         if (UnityServices.State == ServicesInitializationState.Initialized)
+        {
+            if (VivoxRuntimeCredentials.IsConfigured &&
+                !vivoxCredentialsIncludedAtInitialization)
+            {
+                throw new InvalidOperationException(
+                    "Unity Services was initialized before the manual Vivox credentials " +
+                    "were applied. Make sure this bootstrapper is the first code that " +
+                    "initializes Unity Services."
+                );
+            }
+
             return;
+        }
 
         InitializationOptions options = new InitializationOptions();
         options.SetProfile(ActiveProfileName);
 
+        bool includeVivoxCredentials = VivoxRuntimeCredentials.IsConfigured;
+
+        if (includeVivoxCredentials)
+        {
+            // Pass the credentials at the same time as the profile. This must
+            // happen before the first UnityServices.InitializeAsync call.
+            options.SetVivoxCredentials(
+                VivoxRuntimeCredentials.Server,
+                VivoxRuntimeCredentials.Domain,
+                VivoxRuntimeCredentials.Issuer
+            );
+
+            Debug.Log("[Unity Services] Manual Vivox credentials added to runtime initialization.");
+        }
+        else
+        {
+            Debug.LogWarning(
+                "[Unity Services] Vivox credentials are not configured. " +
+                "Relay can still initialize, but Vivox voice will remain unavailable."
+            );
+        }
+
         Debug.Log("[Unity Services] Initializing with Authentication profile: " +
                   ActiveProfileName);
 
-        await UnityServices.InitializeAsync(options);
+        try
+        {
+            await UnityServices.InitializeAsync(options);
+            vivoxCredentialsIncludedAtInitialization = includeVivoxCredentials;
+        }
+        catch
+        {
+            vivoxCredentialsIncludedAtInitialization = false;
+            throw;
+        }
     }
 
     private static string CreateProfileName()
