@@ -109,6 +109,15 @@ public sealed class MoneyBillVisual : MonoBehaviour
             hasReportedLanding = false;
             hasRenderedAirborneFrame = false;
             nextDeformTime = 0f;
+
+            // Pooled visuals may have been used for a previously bent bill.
+            // Restore the source geometry before this bill starts animating.
+            if (deformedMesh != null && baseVertices != null)
+            {
+                deformedMesh.vertices = baseVertices;
+                deformedMesh.RecalculateNormals();
+                deformedMesh.bounds = originalBounds;
+            }
         }
     }
 
