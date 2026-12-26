@@ -213,8 +213,7 @@ public class VivoxVoiceManager : MonoBehaviour
     private async Task InitializeAndLoginAsync(string displayName)
     {
         SetStatus("Initializing Unity Services...");
-        if (UnityServices.State != ServicesInitializationState.Initialized)
-            await UnityServices.InitializeAsync();
+        await UnityServicesProfileBootstrapper.InitializeAsync();
 
         SetStatus("Signing in to Unity Authentication...");
         if (!AuthenticationService.Instance.IsSignedIn)
