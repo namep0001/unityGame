@@ -382,14 +382,30 @@ public class PlayersVoicePanelController : MonoBehaviour
         microphoneDropdown.onValueChanged.RemoveListener(OnMicrophoneSelected);
         microphoneDropdown.ClearOptions();
 
-        if (voiceManager == null || !voiceManager.IsLoggedIn)
+        if (voiceManager == null)
         {
-            microphoneDropdown.AddOptions(new List<string> { "Microphone unavailable" });
+            microphoneDropdown.AddOptions(new List<string> { "Vivox manager missing" });
+            microphoneDropdown.interactable = false;
+        }
+        else if (!voiceManager.IsLoggedIn)
+        {
+            string diagnostic = !string.IsNullOrWhiteSpace(voiceManager.LastError)
+                ? "Vivox error: " + voiceManager.LastError
+                : voiceManager.StatusMessage;
+
+            if (string.IsNullOrWhiteSpace(diagnostic))
+                diagnostic = "Vivox is not logged in";
+
+            // Keep the option compact; the complete exception is written to the Console.
+            if (diagnostic.Length > 90)
+                diagnostic = diagnostic.Substring(0, 87) + "...";
+
+            microphoneDropdown.AddOptions(new List<string> { diagnostic });
             microphoneDropdown.interactable = false;
         }
         else if (voiceManager.InputDeviceCount == 0)
         {
-            microphoneDropdown.AddOptions(new List<string> { "No microphone detected" });
+            microphoneDropdown.AddOptions(new List<string> { "No microphone returned by Vivox" });
             microphoneDropdown.interactable = false;
         }
         else
