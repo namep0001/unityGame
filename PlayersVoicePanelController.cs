@@ -146,7 +146,7 @@ public class PlayersVoicePanelController : MonoBehaviour
         {
             voiceManager.ParticipantsChanged += RefreshRoster;
             voiceManager.InputDevicesChanged += RefreshMicrophoneDropdown;
-            voiceManager.VoiceConnectionChanged += RefreshVoiceControls;
+            voiceManager.VoiceConnectionChanged += RefreshVoicePanelState;
         }
 
         FindLocalPlayer();
@@ -162,7 +162,7 @@ public class PlayersVoicePanelController : MonoBehaviour
         {
             voiceManager.ParticipantsChanged -= RefreshRoster;
             voiceManager.InputDevicesChanged -= RefreshMicrophoneDropdown;
-            voiceManager.VoiceConnectionChanged -= RefreshVoiceControls;
+            voiceManager.VoiceConnectionChanged -= RefreshVoicePanelState;
         }
 
         if (scoreboardVisible)
@@ -356,6 +356,12 @@ public class PlayersVoicePanelController : MonoBehaviour
         slider.minValue = 0f;
         slider.maxValue = 100f;
         slider.wholeNumbers = true;
+    }
+
+    private void RefreshVoicePanelState()
+    {
+        RefreshVoiceControls();
+        RefreshMicrophoneDropdown();
     }
 
     private void RefreshVoiceControls()
