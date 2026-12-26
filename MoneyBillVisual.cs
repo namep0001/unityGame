@@ -19,6 +19,7 @@ public sealed class MoneyBillVisual : MonoBehaviour
     private MoneyBillNetworkData data;
     private bool initialized;
     private bool hasReportedLanding;
+    private bool hasRenderedAirborneFrame;
     private float nextDeformTime;
     private float bendStrength = 0.026f;
     private float flutterStrength = 1f;
@@ -106,6 +107,7 @@ public sealed class MoneyBillVisual : MonoBehaviour
         if (motionChanged)
         {
             hasReportedLanding = false;
+            hasRenderedAirborneFrame = false;
             nextDeformTime = 0f;
         }
     }
@@ -127,17 +129,19 @@ public sealed class MoneyBillVisual : MonoBehaviour
             transform.position = data.endPosition + Vector3.up * groundLift;
             transform.rotation = Quaternion.Euler(0f, data.endYaw, 0f);
 
-            if (!hasReportedLanding)
+            if (hasRenderedAirborneFrame && !hasReportedLanding)
             {
                 hasReportedLanding = true;
                 Deform(1f, (float)serverTime, phase);
                 return true;
             }
 
+            hasReportedLanding = true;
             return false;
         }
 
         hasReportedLanding = false;
+        hasRenderedAirborneFrame = true;
         Vector3 position = Vector3.LerpUnclamped(data.startPosition, data.endPosition, eased);
         float fade = 1f - t;
 
