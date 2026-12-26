@@ -959,7 +959,6 @@ public class PlayerNetwork : NetworkBehaviour
             SetPlayerColorServerRpc(packedColor);
     }
 
-    [ServerRpc]
     /// <summary>Called only by the Host after validating a money pickup.</summary>
     public bool AddMoneyFromServer(int amount)
     {
@@ -992,6 +991,7 @@ public class PlayerNetwork : NetworkBehaviour
         PlayActionAnimationClientRpc((byte)NetworkInteractableAnimation.PickUp);
     }
 
+    [ServerRpc]
     private void SetPlayerColorServerRpc(uint packedColor, ServerRpcParams rpcParams = default)
     {
         if (rpcParams.Receive.SenderClientId != OwnerClientId)
