@@ -34,7 +34,7 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     [SerializeField, Min(1)] private int maximumActiveBills = 120;
     [SerializeField] private Vector2 spawnAreaSize = new Vector2(12f, 8f);
     [SerializeField, Min(1f)] private float spawnHeight = 7f;
-    [SerializeField, Min(0f)] private float groundOffset = 0.025f;
+    [SerializeField, Min(0f)] private float groundOffset = 0.003f;
     [SerializeField, Min(0.1f)] private float minimumFallDuration = 3.2f;
     [SerializeField, Min(0.1f)] private float maximumFallDuration = 5.2f;
     [SerializeField, Min(0f)] private float spawnStartDelay = 0.18f;
@@ -68,7 +68,7 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     [SerializeField, Range(0f, 2f)] private float flutterStrength = 1f;
     [SerializeField, Range(0f, 1f)] private float sidewaysDrift = 0.22f;
     [SerializeField, Min(0.05f)] private float scatterArcHeight = 0.65f;
-    [SerializeField, Min(0f)] private float billGroundLift = 0.012f;
+    [SerializeField, Min(0f)] private float billGroundLift = 0.002f;
 
     [Header("Testing and Diagnostics")]
     [SerializeField] private bool spawnTestDropOnNetworkSpawn;
