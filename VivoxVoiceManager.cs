@@ -390,6 +390,12 @@ public class VivoxVoiceManager : MonoBehaviour
         return null;
     }
 
+    public bool IsParticipantSpeaking(PlayerNetwork player)
+    {
+        VivoxParticipant participant = GetParticipant(player);
+        return participant != null && participant.SpeechDetected;
+    }
+
     public void SetParticipantMuted(PlayerNetwork player, bool muted)
     {
         VivoxParticipant participant = GetParticipant(player);
