@@ -395,8 +395,8 @@ public class PlayersVoicePanelController : MonoBehaviour
         }
         else if (!voiceManager.IsLoggedIn)
         {
-            string diagnostic = !string.IsNullOrWhiteSpace(voiceManager.LastError)
-                ? "Vivox error: " + voiceManager.LastError
+            string diagnostic = !string.IsNullOrWhiteSpace(voiceManager.LastErrorSummary)
+                ? "Vivox error: " + voiceManager.LastErrorSummary
                 : voiceManager.StatusMessage;
 
             if (string.IsNullOrWhiteSpace(diagnostic))
