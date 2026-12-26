@@ -1869,6 +1869,7 @@ public class PlayerNetwork : NetworkBehaviour
     private void OnMoneyBalanceChanged(int previousValue, int newValue)
     {
         MoneyBalanceChanged?.Invoke(previousValue, newValue);
+        PlayerPresentationChanged?.Invoke(this);
     }
 
     private void OnPlayerColorChanged(uint previousValue, uint newValue)
