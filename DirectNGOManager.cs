@@ -20,7 +20,7 @@ public class DirectNGOManager : MonoBehaviour
     [SerializeField] private int maxPlayers = 4;
 
     [Header("Connection")]
-    [SerializeField] private float connectionTimeout = 15f;
+    [SerializeField] private float connectionTimeout = 25f;
 
     public int Port => port;
     public int PublicPort { get; private set; }
