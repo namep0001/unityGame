@@ -187,18 +187,25 @@ public class VivoxVoiceManager : MonoBehaviour
         // Leave immediately instead of keeping a voice session after gameplay has ended.
         if (generation != sessionGeneration || !localPlayer.IsSpawned)
         {
-            if (VivoxService.Instance.IsLoggedIn &&
-                VivoxService.Instance.ActiveChannels.ContainsKey(channelName))
+            IVivoxService joinedService = VivoxService.Instance;
+            if (joinedService != null && joinedService.IsLoggedIn &&
+                joinedService.ActiveChannels.ContainsKey(channelName))
             {
-                await VivoxService.Instance.LeaveChannelAsync(channelName);
+                await joinedService.LeaveChannelAsync(channelName);
             }
 
             return;
         }
 
         joinedChannelName = channelName;
+        IVivoxService activeService = VivoxService.Instance;
+        int availableMicrophoneCount =
+            activeService != null && activeService.IsLoggedIn
+                ? activeService.AvailableInputDevices.Count
+                : 0;
+
         SetStatus("Connected to match voice. Microphones: " +
-                  VivoxService.Instance.AvailableInputDevices.Count);
+                  availableMicrophoneCount);
         RefreshInputDevices();
         BindVivoxEvents();
         ParticipantsChanged?.Invoke();
