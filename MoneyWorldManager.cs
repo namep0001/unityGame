@@ -52,7 +52,6 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     [SerializeField, Min(0.1f)] private float maximumPickupHeightDifference = 2.2f;
     [SerializeField, Min(0.02f)] private float localPickupScanInterval = 0.08f;
     [SerializeField, Min(0.05f)] private float rejectedRequestRetryDelay = 0.65f;
-    [SerializeField, Min(0.01f)] private float serverRequestInterval = 0.035f;
 
     [Header("Running Scatter")]
     [SerializeField] private bool runningPlayersScatterBills = true;
@@ -92,8 +91,6 @@ public sealed class MoneyWorldManager : NetworkBehaviour
         new Dictionary<uint, float>();
     private readonly Dictionary<ulong, double> nextScatterTimeByPlayer =
         new Dictionary<ulong, double>();
-    private readonly Dictionary<ulong, double> nextServerRequestTimeByPlayer =
-        new Dictionary<ulong, double>();
 
     private readonly List<uint> staleBillIds = new List<uint>();
     private readonly Material[] denominationMaterials = new Material[5];
@@ -114,6 +111,12 @@ public sealed class MoneyWorldManager : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
+        if (IsServer)
+        {
+            billStates.Clear();
+            nextBillId = 1;
+        }
+
         billStates.OnListChanged += OnBillListChanged;
 
         if (musicManager == null)
@@ -477,12 +480,6 @@ public sealed class MoneyWorldManager : NetworkBehaviour
             return;
 
         double now = GetServerTime();
-        if (nextServerRequestTimeByPlayer.TryGetValue(senderClientId, out double nextTime) &&
-            now < nextTime)
-            return;
-
-        nextServerRequestTimeByPlayer[senderClientId] = now + serverRequestInterval;
-
         NetworkManager manager = NetworkManager.Singleton;
         if (manager == null ||
             !manager.ConnectedClients.TryGetValue(senderClientId, out NetworkClient client) ||
@@ -512,12 +509,12 @@ public sealed class MoneyWorldManager : NetworkBehaviour
 
         int value = DenominationValues[Mathf.Clamp(data.denominationIndex, 0, DenominationValues.Length - 1)];
 
-        // Remove first so simultaneous requests for this ID cannot award twice.
-        billStates.RemoveAt(billIndex);
-
+        // The ServerRpc executes sequentially on the Host. Award only after all
+        // checks pass, then remove the ID so competing requests cannot win it.
         if (!player.AddMoneyFromServer(value))
             return;
 
+        billStates.RemoveAt(billIndex);
         player.PlayMoneyPickupAnimationFromServer();
         PlayPickupEffectClientRpc(data.endPosition, data.denominationIndex);
 
