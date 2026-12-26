@@ -106,6 +106,8 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     private double nextScatterCheckTime;
     private double nextLocalPickupScanTime;
     private bool visualAssetsReady;
+    private bool billVisualsDirty;
+    private float nextPlayerLookupTime;
 
     public int ActiveBillCount => billStates.Count;
 
@@ -141,6 +143,7 @@ public sealed class MoneyWorldManager : NetworkBehaviour
         PlayerNetwork.LocalPlayerDespawned += OnLocalPlayerDespawned;
         TryFindLocalPlayer();
         ReconcileBillVisuals();
+        billVisualsDirty = false;
 
         if (IsServer && spawnTestDropOnNetworkSpawn)
             SpawnMoneyDrop();
@@ -164,13 +167,22 @@ public sealed class MoneyWorldManager : NetworkBehaviour
         if (!IsSpawned)
             return;
 
-        if (localPlayer == null)
+        if (localPlayer == null && Time.unscaledTime >= nextPlayerLookupTime)
+        {
+            nextPlayerLookupTime = Time.unscaledTime + 0.5f;
             TryFindLocalPlayer();
+        }
 
         if (IsServer)
         {
             CheckMusicStop();
             UpdateRunningScatter();
+        }
+
+        if (billVisualsDirty)
+        {
+            billVisualsDirty = false;
+            ReconcileBillVisuals();
         }
 
         double serverTime = GetServerTime();
@@ -557,7 +569,9 @@ public sealed class MoneyWorldManager : NetworkBehaviour
 
     private void OnBillListChanged(NetworkListEvent<MoneyBillNetworkData> change)
     {
-        ReconcileBillVisuals();
+        // NetworkList batches can contain dozens of operations from one drop.
+        // Reconcile once per render frame instead of rebuilding after every entry.
+        billVisualsDirty = true;
     }
 
     private void ReconcileBillVisuals()
@@ -798,6 +812,7 @@ public sealed class MoneyWorldManager : NetworkBehaviour
         }
 
         visualAssetsReady = false;
+        billVisualsDirty = false;
         localPlayer = null;
     }
 
