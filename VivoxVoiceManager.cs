@@ -219,6 +219,9 @@ public class VivoxVoiceManager : MonoBehaviour
         if (!AuthenticationService.Instance.IsSignedIn)
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
 
+        Debug.Log("[Vivox] Authenticated PlayerId: " +
+                  AuthenticationService.Instance.PlayerId);
+
         SetStatus("Initializing Vivox...");
         if (VivoxService.Instance.InitializationState != VivoxInitializationState.Initialized)
             await VivoxService.Instance.InitializeAsync();
