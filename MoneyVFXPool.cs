@@ -59,6 +59,7 @@ public sealed class MoneyVFXPool : MonoBehaviour
             ? available.Pop()
             : CreateParticleSystem();
 
+        system.gameObject.SetActive(true);
         system.transform.position = position;
         system.transform.rotation = Quaternion.identity;
         system.transform.localScale = Vector3.one * particleScale * scale;
