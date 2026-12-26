@@ -73,8 +73,7 @@ public class RelayNGOManager : MonoBehaviour
 
     private async Task InitializeServicesAsync()
     {
-        if (UnityServices.State != ServicesInitializationState.Initialized)
-            await UnityServices.InitializeAsync();
+        await UnityServicesProfileBootstrapper.InitializeAsync();
 
         if (!AuthenticationService.Instance.IsSignedIn)
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
