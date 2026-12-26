@@ -10,16 +10,40 @@ public class PlayerNameTag : MonoBehaviour
     [SerializeField] private Text nameLabel;
     [SerializeField] private TextMesh worldText;
 
+    [Header("Voice Indicator")]
+    [SerializeField] private Image micIcon;
+    [SerializeField, Min(0.05f)] private float voiceRefreshInterval = 0.1f;
+
     [Header("Billboard")]
     [Tooltip("Enable this if the text is visible but appears mirrored or faces backwards.")]
     [SerializeField] private bool flipFacing = true;
 
     private Camera targetCamera;
+    private PlayerNetwork playerNetwork;
     private bool warnedAboutMissingText;
+    private float nextVoiceRefreshTime;
 
     private void Awake()
     {
         FindTextComponents();
+
+        playerNetwork = GetComponentInParent<PlayerNetwork>();
+
+        if (micIcon == null)
+        {
+            Transform[] children = GetComponentsInChildren<Transform>(true);
+            foreach (Transform child in children)
+            {
+                if (child.name == "micIcon")
+                {
+                    micIcon = child.GetComponent<Image>();
+                    break;
+                }
+            }
+        }
+
+        if (micIcon != null)
+            micIcon.gameObject.SetActive(false);
     }
 
     private void FindTextComponents()
@@ -77,6 +101,8 @@ public class PlayerNameTag : MonoBehaviour
 
     private void LateUpdate()
     {
+        UpdateVoiceIndicator();
+
         // Each client uses its own local camera, so every remote name tag
         // faces the viewer on that particular computer.
         targetCamera = PlayerNetwork.LocalPlayerCamera;
@@ -102,5 +128,30 @@ public class PlayerNameTag : MonoBehaviour
             billboardRotation *= Quaternion.Euler(0f, 180f, 0f);
 
         transform.rotation = billboardRotation;
+    }
+
+    private void UpdateVoiceIndicator()
+    {
+        if (micIcon == null || playerNetwork == null)
+            return;
+
+        if (playerNetwork.IsOwner)
+        {
+            if (micIcon.gameObject.activeSelf)
+                micIcon.gameObject.SetActive(false);
+            return;
+        }
+
+        if (Time.unscaledTime < nextVoiceRefreshTime)
+            return;
+
+        nextVoiceRefreshTime = Time.unscaledTime + voiceRefreshInterval;
+
+        VivoxVoiceManager voiceManager = VivoxVoiceManager.Instance;
+        bool isSpeaking = voiceManager != null &&
+                          voiceManager.IsParticipantSpeaking(playerNetwork);
+
+        if (micIcon.gameObject.activeSelf != isSpeaking)
+            micIcon.gameObject.SetActive(isSpeaking);
     }
 }
