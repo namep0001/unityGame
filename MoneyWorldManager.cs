@@ -309,31 +309,23 @@ public sealed class MoneyWorldManager : NetworkBehaviour
 
     private int RollDenominationIndex()
     {
-        int[] weights =
-        {
-            oneDollarWeight,
-            twoDollarWeight,
-            fiveDollarWeight,
-            tenDollarWeight,
-            twentyDollarWeight
-        };
-
-        int total = 0;
-        for (int i = 0; i < weights.Length; i++)
-            total += Mathf.Max(0, weights[i]);
+        // Avoid allocating a temporary weights array for every bill in a drop.
+        int one = Mathf.Max(0, oneDollarWeight);
+        int two = Mathf.Max(0, twoDollarWeight);
+        int five = Mathf.Max(0, fiveDollarWeight);
+        int ten = Mathf.Max(0, tenDollarWeight);
+        int twenty = Mathf.Max(0, twentyDollarWeight);
+        int total = one + two + five + ten + twenty;
 
         if (total <= 0)
             return 0;
 
         int roll = Random.Range(0, total);
-        for (int i = 0; i < weights.Length; i++)
-        {
-            roll -= Mathf.Max(0, weights[i]);
-            if (roll < 0)
-                return i;
-        }
-
-        return 0;
+        if ((roll -= one) < 0) return 0;
+        if ((roll -= two) < 0) return 1;
+        if ((roll -= five) < 0) return 2;
+        if ((roll -= ten) < 0) return 3;
+        return 4;
     }
 
     private void UpdateRunningScatter()
