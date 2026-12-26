@@ -102,6 +102,7 @@ public sealed class MoneyVFXPool : MonoBehaviour
 
         system.gameObject.SetActive(true);
         system.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        system.gameObject.SetActive(false);
         return system;
     }
 
