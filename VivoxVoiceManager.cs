@@ -28,6 +28,7 @@ public class VivoxVoiceManager : MonoBehaviour
     public string JoinedChannelName => joinedChannelName;
     public string StatusMessage { get; private set; } = "Waiting for a match connection.";
     public string LastError { get; private set; }
+    public string LastErrorSummary { get; private set; }
 
     private string joinedChannelName;
     private int sessionGeneration;
@@ -93,12 +94,14 @@ public class VivoxVoiceManager : MonoBehaviour
         try
         {
             LastError = null;
+            LastErrorSummary = null;
             SetStatus("Preparing voice services...");
             await JoinMatchVoiceAsync(player, channelName);
         }
         catch (Exception exception)
         {
             LastError = exception.ToString();
+            LastErrorSummary = exception.GetType().Name + ": " + exception.Message;
             SetStatus("Voice initialization failed. Check the Console.");
             Debug.LogError("[Vivox] Could not join match voice: " + exception);
         }
@@ -169,7 +172,13 @@ public class VivoxVoiceManager : MonoBehaviour
         if (generation != sessionGeneration || !localPlayer.IsSpawned)
             return;
 
-        await VivoxService.Instance.JoinGroupChannelAsync(
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null || !vivox.IsLoggedIn)
+            throw new InvalidOperationException(
+                "Vivox service is unavailable or not logged in after initialization."
+            );
+
+        await vivox.JoinGroupChannelAsync(
             channelName,
             ChatCapability.AudioOnly
         );
@@ -205,13 +214,32 @@ public class VivoxVoiceManager : MonoBehaviour
 
         await initializationTask;
 
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null)
+            throw new InvalidOperationException(
+                "VivoxService.Instance is null. Check the Unity Project ID and Vivox configuration."
+            );
+
         // A later lobby name selection can use this method again before the next match.
-        if (!VivoxService.Instance.IsLoggedIn)
-            await VivoxService.Instance.LoginAsync(new LoginOptions { DisplayName = displayName });
+        if (!vivox.IsLoggedIn)
+            await vivox.LoginAsync(new LoginOptions { DisplayName = displayName });
     }
 
     private async Task InitializeAndLoginAsync(string displayName)
     {
+        Debug.Log("[Vivox] Unity project ID: " +
+                  (string.IsNullOrEmpty(Application.cloudProjectId)
+                      ? "<EMPTY>"
+                      : Application.cloudProjectId));
+
+        if (string.IsNullOrEmpty(Application.cloudProjectId))
+        {
+            throw new InvalidOperationException(
+                "This Unity project has no Cloud Project ID. Link the project in " +
+                "Edit > Project Settings > Services before using Vivox."
+            );
+        }
+
         SetStatus("Initializing Unity Services...");
         await UnityServicesProfileBootstrapper.InitializeAsync();
 
@@ -219,25 +247,63 @@ public class VivoxVoiceManager : MonoBehaviour
         if (!AuthenticationService.Instance.IsSignedIn)
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
 
+        Debug.Log("[Vivox] Authentication profile: " +
+                  AuthenticationService.Instance.Profile);
         Debug.Log("[Vivox] Authenticated PlayerId: " +
                   AuthenticationService.Instance.PlayerId);
 
+        SetStatus("Checking Vivox service...");
+        IVivoxService vivox = VivoxService.Instance;
+
+        if (vivox == null)
+        {
+            throw new InvalidOperationException(
+                "VivoxService.Instance is null after Unity Services initialization. " +
+                "Confirm Vivox is enabled for this Dashboard project and its credentials " +
+                "are populated under Edit > Project Settings > Services > Vivox."
+            );
+        }
+
         SetStatus("Initializing Vivox...");
-        if (VivoxService.Instance.InitializationState != VivoxInitializationState.Initialized)
-            await VivoxService.Instance.InitializeAsync();
+        if (vivox.InitializationState != VivoxInitializationState.Initialized)
+            await vivox.InitializeAsync();
+
+        // InitializeAsync may log a setup error without throwing when Vivox isn't
+        // configured correctly. Check the service instance and state explicitly.
+        vivox = VivoxService.Instance;
+        if (vivox == null)
+        {
+            throw new InvalidOperationException(
+                "VivoxService.Instance became null during initialization. " +
+                "Check the Unity Dashboard Vivox configuration."
+            );
+        }
+
+        if (vivox.InitializationState != VivoxInitializationState.Initialized)
+        {
+            throw new InvalidOperationException(
+                "Vivox initialization did not reach Initialized state. Current state: " +
+                vivox.InitializationState
+            );
+        }
 
         BindVivoxEvents();
 
         SetStatus("Logging in to Vivox...");
-        if (!VivoxService.Instance.IsLoggedIn)
+        if (!vivox.IsLoggedIn)
         {
             LoginOptions options = new LoginOptions
             {
                 DisplayName = string.IsNullOrWhiteSpace(displayName) ? "Player" : displayName
             };
 
-            await VivoxService.Instance.LoginAsync(options);
+            await vivox.LoginAsync(options);
         }
+
+        if (!vivox.IsLoggedIn)
+            throw new InvalidOperationException(
+                "Vivox LoginAsync completed, but the client is still not logged in."
+            );
 
         SetStatus("Vivox login successful. Detecting microphones...");
         RefreshInputDevices();
@@ -268,10 +334,11 @@ public class VivoxVoiceManager : MonoBehaviour
 
         try
         {
-            if (VivoxService.Instance.IsLoggedIn &&
-                VivoxService.Instance.ActiveChannels.ContainsKey(channelToLeave))
+            IVivoxService vivox = VivoxService.Instance;
+            if (vivox != null && vivox.IsLoggedIn &&
+                vivox.ActiveChannels.ContainsKey(channelToLeave))
             {
-                await VivoxService.Instance.LeaveChannelAsync(channelToLeave);
+                await vivox.LeaveChannelAsync(channelToLeave);
             }
         }
         finally
@@ -284,12 +351,13 @@ public class VivoxVoiceManager : MonoBehaviour
 
     public VivoxParticipant GetParticipant(PlayerNetwork player)
     {
+        IVivoxService vivox = VivoxService.Instance;
         if (player == null || string.IsNullOrEmpty(player.VivoxPlayerId) ||
-            string.IsNullOrEmpty(joinedChannelName) ||
-            !VivoxService.Instance.IsLoggedIn)
+            string.IsNullOrEmpty(joinedChannelName) || vivox == null ||
+            !vivox.IsLoggedIn)
             return null;
 
-        if (!VivoxService.Instance.ActiveChannels.TryGetValue(
+        if (!vivox.ActiveChannels.TryGetValue(
                 joinedChannelName,
                 out var participants))
             return null;
@@ -327,13 +395,14 @@ public class VivoxVoiceManager : MonoBehaviour
 
     public void SetMicrophoneMuted(bool muted)
     {
-        if (!VivoxService.Instance.IsLoggedIn)
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null || !vivox.IsLoggedIn)
             return;
 
         if (muted)
-            VivoxService.Instance.MuteInputDevice();
+            vivox.MuteInputDevice();
         else
-            VivoxService.Instance.UnmuteInputDevice();
+            vivox.UnmuteInputDevice();
 
         ParticipantsChanged?.Invoke();
         VoiceConnectionChanged?.Invoke();
@@ -376,32 +445,41 @@ public class VivoxVoiceManager : MonoBehaviour
     {
         get
         {
-            if (!VivoxService.Instance.IsLoggedIn)
+            IVivoxService vivox = VivoxService.Instance;
+            if (vivox == null || !vivox.IsLoggedIn)
                 return 50;
 
-            return Mathf.Clamp(VivoxService.Instance.InputDeviceVolume + 50, 0, 100);
+            return Mathf.Clamp(vivox.InputDeviceVolume + 50, 0, 100);
         }
     }
 
-    public bool IsInputDeviceMuted =>
-        VivoxService.Instance.IsLoggedIn && VivoxService.Instance.IsInputDeviceMuted;
+    public bool IsInputDeviceMuted
+    {
+        get
+        {
+            IVivoxService vivox = VivoxService.Instance;
+            return vivox != null && vivox.IsLoggedIn && vivox.IsInputDeviceMuted;
+        }
+    }
 
     public void SetMicrophoneVolume(float sliderValue)
     {
-        if (!VivoxService.Instance.IsLoggedIn)
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null || !vivox.IsLoggedIn)
             return;
 
         int vivoxVolume = Mathf.Clamp(Mathf.RoundToInt(sliderValue) - 50, -50, 50);
-        VivoxService.Instance.SetInputDeviceVolume(vivoxVolume);
+        vivox.SetInputDeviceVolume(vivoxVolume);
     }
 
     public void RefreshInputDevices()
     {
         inputDevices.Clear();
 
-        if (VivoxService.Instance.IsLoggedIn)
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox != null && vivox.IsLoggedIn)
         {
-            foreach (VivoxInputDevice device in VivoxService.Instance.AvailableInputDevices)
+            foreach (VivoxInputDevice device in vivox.AvailableInputDevices)
                 inputDevices.Add(device);
         }
 
@@ -420,7 +498,11 @@ public class VivoxVoiceManager : MonoBehaviour
 
     public int GetActiveInputDeviceIndex()
     {
-        VivoxInputDevice activeDevice = VivoxService.Instance.ActiveInputDevice;
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null || !vivox.IsLoggedIn)
+            return -1;
+
+        VivoxInputDevice activeDevice = vivox.ActiveInputDevice;
         if (activeDevice == null)
             return -1;
 
@@ -435,24 +517,27 @@ public class VivoxVoiceManager : MonoBehaviour
 
     public async Task SelectInputDeviceAsync(int index)
     {
-        if (!VivoxService.Instance.IsLoggedIn ||
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox == null || !vivox.IsLoggedIn ||
             index < 0 || index >= inputDevices.Count)
             return;
 
         VivoxInputDevice selectedDevice = inputDevices[index];
 
-        if (VivoxService.Instance.AvailableInputDevices.Contains(selectedDevice))
-            await VivoxService.Instance.SetActiveInputDeviceAsync(selectedDevice);
+        if (vivox.AvailableInputDevices.Contains(selectedDevice))
+            await vivox.SetActiveInputDeviceAsync(selectedDevice);
     }
 
     private void BindVivoxEvents()
     {
-        if (vivoxEventsBound || VivoxService.Instance.InitializationState != VivoxInitializationState.Initialized)
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivoxEventsBound || vivox == null ||
+            vivox.InitializationState != VivoxInitializationState.Initialized)
             return;
 
-        VivoxService.Instance.ParticipantAddedToChannel += OnParticipantAdded;
-        VivoxService.Instance.ParticipantRemovedFromChannel += OnParticipantRemoved;
-        VivoxService.Instance.AvailableInputDevicesChanged += OnAvailableInputDevicesChanged;
+        vivox.ParticipantAddedToChannel += OnParticipantAdded;
+        vivox.ParticipantRemovedFromChannel += OnParticipantRemoved;
+        vivox.AvailableInputDevicesChanged += OnAvailableInputDevicesChanged;
         vivoxEventsBound = true;
     }
 
@@ -461,9 +546,14 @@ public class VivoxVoiceManager : MonoBehaviour
         if (!vivoxEventsBound)
             return;
 
-        VivoxService.Instance.ParticipantAddedToChannel -= OnParticipantAdded;
-        VivoxService.Instance.ParticipantRemovedFromChannel -= OnParticipantRemoved;
-        VivoxService.Instance.AvailableInputDevicesChanged -= OnAvailableInputDevicesChanged;
+        IVivoxService vivox = VivoxService.Instance;
+        if (vivox != null)
+        {
+            vivox.ParticipantAddedToChannel -= OnParticipantAdded;
+            vivox.ParticipantRemovedFromChannel -= OnParticipantRemoved;
+            vivox.AvailableInputDevicesChanged -= OnAvailableInputDevicesChanged;
+        }
+
         vivoxEventsBound = false;
     }
 
