@@ -124,7 +124,7 @@ public sealed class MoneyBillVisual : MonoBehaviour
 
         if (t >= 1f)
         {
-            transform.position = data.endPosition;
+            transform.position = data.endPosition + Vector3.up * groundLift;
             transform.rotation = Quaternion.Euler(0f, data.endYaw, 0f);
 
             if (!hasReportedLanding)
@@ -165,14 +165,14 @@ public sealed class MoneyBillVisual : MonoBehaviour
 
         if (data.isScatterFlight)
         {
-            pitch = Mathf.Sin(t * Mathf.PI) * 48f;
-            roll = Mathf.Cos(t * Mathf.PI) * 35f;
+            pitch = Mathf.Sin(t * Mathf.PI) * 48f * flutterStrength;
+            roll = Mathf.Cos(t * Mathf.PI) * 35f * flutterStrength;
             yaw += t * 280f;
         }
         else
         {
-            pitch = Mathf.Sin(t * 17f + phase) * 54f * fade;
-            roll = Mathf.Cos(t * 13f + phase * 1.3f) * 58f * fade;
+            pitch = Mathf.Sin(t * 17f + phase) * 54f * fade * flutterStrength;
+            roll = Mathf.Cos(t * 13f + phase * 1.3f) * 58f * fade * flutterStrength;
             yaw += Mathf.Sin(t * 9f + phase) * 28f * fade;
         }
 
