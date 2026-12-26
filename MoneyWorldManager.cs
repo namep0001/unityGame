@@ -75,12 +75,9 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     [SerializeField] private bool spawnTestDropOnNetworkSpawn;
     [SerializeField] private bool logMoneyEvents = true;
 
-    private readonly NetworkList<MoneyBillNetworkData> billStates =
-        new NetworkList<MoneyBillNetworkData>(
-            null,
-            NetworkVariableReadPermission.Everyone,
-            NetworkVariableWritePermission.Server
-        );
+    // NetworkList owns NativeList allocations. Unity forbids constructing it
+    // in a MonoBehaviour field initializer, so it is created in Awake instead.
+    private NetworkList<MoneyBillNetworkData> billStates;
 
     private static readonly int[] DenominationValues = { 1, 2, 5, 10, 20 };
 
@@ -110,7 +107,19 @@ public sealed class MoneyWorldManager : NetworkBehaviour
     private bool billVisualsDirty;
     private float nextPlayerLookupTime;
 
-    public int ActiveBillCount => billStates.Count;
+    public int ActiveBillCount => billStates != null ? billStates.Count : 0;
+
+    private void Awake()
+    {
+        if (billStates == null)
+        {
+            billStates = new NetworkList<MoneyBillNetworkData>(
+                null,
+                NetworkVariableReadPermission.Everyone,
+                NetworkVariableWritePermission.Server
+            );
+        }
+    }
 
     public override void OnNetworkSpawn()
     {
@@ -782,7 +791,8 @@ public sealed class MoneyWorldManager : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
-        billStates.OnListChanged -= OnBillListChanged;
+        if (billStates != null)
+            billStates.OnListChanged -= OnBillListChanged;
         PlayerNetwork.LocalPlayerSpawned -= OnLocalPlayerSpawned;
         PlayerNetwork.LocalPlayerDespawned -= OnLocalPlayerDespawned;
 
