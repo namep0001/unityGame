@@ -87,6 +87,16 @@ public class PlayerNetwork : NetworkBehaviour
     [SerializeField] private AnimationClip backwardWalkClip;
     [SerializeField, Min(0.1f)] private float reverseWalkBlendSpeed = 8f;
 
+    // Host-authoritative wallet balance. Clients can read it; only the Host can award money.
+    private readonly NetworkVariable<int> moneyBalance = new NetworkVariable<int>(
+        0,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server
+    );
+
+    private float nextMoneyPickupAnimationTime;
+    private bool warnedMissingPickupTrigger;
+
     private readonly NetworkVariable<int> danceSelection = new NetworkVariable<int>(
         0,
         NetworkVariableReadPermission.Everyone,
@@ -259,6 +269,10 @@ public class PlayerNetwork : NetworkBehaviour
     public string MatchVoiceChannelName => matchVoiceChannelName.Value.ToString();
     public string VivoxPlayerId => networkVivoxPlayerId.Value.ToString();
     public bool IsHostPlayer => OwnerClientId == NetworkManager.ServerClientId;
+    public int MoneyBalance => moneyBalance.Value;
+    public bool IsRunning => !lobbyState.Value && replicatedMovementParameter.Value >= 0.9f;
+
+    public event Action<int, int> MoneyBalanceChanged;
 
     public static event Action<PlayerNetwork> PlayerPresentationChanged;
     public static event Action<PlayerNetwork> LocalMatchVoiceChannelReady;
@@ -351,6 +365,7 @@ public class PlayerNetwork : NetworkBehaviour
             playerAudioListener.enabled = IsOwner;
 
         danceSelection.OnValueChanged += OnDanceSelectionChanged;
+        moneyBalance.OnValueChanged += OnMoneyBalanceChanged;
         networkPlayerName.OnValueChanged += OnPlayerNameChanged;
         lobbyState.OnValueChanged += OnLobbyStateChanged;
         replicatedPlayerColor.OnValueChanged += OnPlayerColorChanged;
@@ -945,6 +960,38 @@ public class PlayerNetwork : NetworkBehaviour
     }
 
     [ServerRpc]
+    /// <summary>Called only by the Host after validating a money pickup.</summary>
+    public bool AddMoneyFromServer(int amount)
+    {
+        if (!IsServer || !IsSpawned || amount <= 0)
+            return false;
+
+        long total = (long)moneyBalance.Value + amount;
+        moneyBalance.Value = (int)Math.Min(int.MaxValue, total);
+        return true;
+    }
+
+    /// <summary>Replicates the existing PickUp Animator trigger to every player.</summary>
+    public void PlayMoneyPickupAnimationFromServer()
+    {
+        if (!IsServer || !IsSpawned || Time.time < nextMoneyPickupAnimationTime)
+            return;
+
+        nextMoneyPickupAnimationTime = Time.time + 0.22f;
+
+        if (!hasPickupTriggerParameter)
+        {
+            if (!warnedMissingPickupTrigger)
+            {
+                warnedMissingPickupTrigger = true;
+                Debug.LogWarning("[PlayerNetwork] Money was collected, but the Animator has no Trigger parameter named '" + pickupTriggerParameter + "'.", this);
+            }
+            return;
+        }
+
+        PlayActionAnimationClientRpc((byte)NetworkInteractableAnimation.PickUp);
+    }
+
     private void SetPlayerColorServerRpc(uint packedColor, ServerRpcParams rpcParams = default)
     {
         if (rpcParams.Receive.SenderClientId != OwnerClientId)
@@ -1819,6 +1866,11 @@ public class PlayerNetwork : NetworkBehaviour
             replicatedPingMilliseconds.Value = value;
     }
 
+    private void OnMoneyBalanceChanged(int previousValue, int newValue)
+    {
+        MoneyBalanceChanged?.Invoke(previousValue, newValue);
+    }
+
     private void OnPlayerColorChanged(uint previousValue, uint newValue)
     {
         PlayerPresentationChanged?.Invoke(this);
@@ -1885,6 +1937,7 @@ public class PlayerNetwork : NetworkBehaviour
     public override void OnNetworkDespawn()
     {
         danceSelection.OnValueChanged -= OnDanceSelectionChanged;
+        moneyBalance.OnValueChanged -= OnMoneyBalanceChanged;
 
         if (animationGraph.IsValid())
             animationGraph.Destroy();
