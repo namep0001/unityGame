@@ -26,6 +26,8 @@ public class VivoxVoiceManager : MonoBehaviour
         !string.IsNullOrEmpty(joinedChannelName);
 
     public string JoinedChannelName => joinedChannelName;
+    public string StatusMessage { get; private set; } = "Waiting for a match connection.";
+    public string LastError { get; private set; }
 
     private string joinedChannelName;
     private int sessionGeneration;
@@ -90,10 +92,14 @@ public class VivoxVoiceManager : MonoBehaviour
 
         try
         {
+            LastError = null;
+            SetStatus("Preparing voice services...");
             await JoinMatchVoiceAsync(player, channelName);
         }
         catch (Exception exception)
         {
+            LastError = exception.ToString();
+            SetStatus("Voice initialization failed. Check the Console.");
             Debug.LogError("[Vivox] Could not join match voice: " + exception);
         }
     }
@@ -182,6 +188,8 @@ public class VivoxVoiceManager : MonoBehaviour
         }
 
         joinedChannelName = channelName;
+        SetStatus("Connected to match voice. Microphones: " +
+                  VivoxService.Instance.AvailableInputDevices.Count);
         RefreshInputDevices();
         BindVivoxEvents();
         ParticipantsChanged?.Invoke();
@@ -204,17 +212,21 @@ public class VivoxVoiceManager : MonoBehaviour
 
     private async Task InitializeAndLoginAsync(string displayName)
     {
+        SetStatus("Initializing Unity Services...");
         if (UnityServices.State != ServicesInitializationState.Initialized)
             await UnityServices.InitializeAsync();
 
+        SetStatus("Signing in to Unity Authentication...");
         if (!AuthenticationService.Instance.IsSignedIn)
             await AuthenticationService.Instance.SignInAnonymouslyAsync();
 
+        SetStatus("Initializing Vivox...");
         if (VivoxService.Instance.InitializationState != VivoxInitializationState.Initialized)
             await VivoxService.Instance.InitializeAsync();
 
         BindVivoxEvents();
 
+        SetStatus("Logging in to Vivox...");
         if (!VivoxService.Instance.IsLoggedIn)
         {
             LoginOptions options = new LoginOptions
@@ -225,8 +237,16 @@ public class VivoxVoiceManager : MonoBehaviour
             await VivoxService.Instance.LoginAsync(options);
         }
 
+        SetStatus("Vivox login successful. Detecting microphones...");
         RefreshInputDevices();
         VoiceConnectionChanged?.Invoke();
+    }
+
+    private void SetStatus(string message)
+    {
+        StatusMessage = message;
+        VoiceConnectionChanged?.Invoke();
+        Debug.Log("[Vivox] " + message);
     }
 
     public async Task LeaveMatchVoiceAsync()
@@ -254,6 +274,7 @@ public class VivoxVoiceManager : MonoBehaviour
         }
         finally
         {
+            SetStatus("Left match voice channel.");
             ParticipantsChanged?.Invoke();
             VoiceConnectionChanged?.Invoke();
         }
